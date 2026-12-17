@@ -1,0 +1,64 @@
+.TH POINTS 1 "December 2026" "points 0.1.0" "User Commands"
+.SH NAME
+points \- where sound goes: a waybar lamp, a mixer drawer and a volume pop-up
+.SH SYNOPSIS
+.B points
+.I command
+.RI [ options ]
+.SH DESCRIPTION
+Points watches PipeWire, Hyprland and the headset (through Coupler) and keeps
+sound going where you meant it to. The lamp names the device you are
+hearing, the drawer mixes every app with its workspace beside it, and the
+volume keys show its own pop-up. WirePlumber does the moving.
+.SH COMMANDS
+.TP
+.BR toggle " [" \-\-center "] [" \-\-view " \fIV\fR]"
+Open or close the drawer from the clicked lamp. \fIV\fR is mixer, devices or log.
+.TP
+.BR show " [" \-\-center "] [" \-\-view " \fIV\fR], " hide
+Open or close the drawer.
+.TP
+.BR vol " [up|down|+\fIN\fR|\-\fIN\fR|\fIN\fR] [" \-\-input "] [" \-\-quiet ]
+Change the output (or input) volume and show the pop-up. With no argument,
+print it. \fB\-\-quiet\fR shows no pop-up.
+.TP
+.BR mute " [on|off|toggle] [" \-\-input "] [" \-\-quiet ]
+Mute or unmute the output (or the mic).
+.TP
+.BR pick " [\fINAME\fR] [" \-\-input ]
+Make a device the default, by any part of its short name, description or node
+name. With no name, open the drawer on its devices.
+.TP
+.BR next " [" \-\-input ]
+Switch to the next device that is on.
+.TP
+.BR mute-workspace " [\fIWS\fR]"
+Mute or unmute the apps on a workspace, the focused one by default.
+.TP
+.BR ls " [" \-\-json ]
+Outputs, inputs and the apps playing.
+.TP
+.BR why " [\fIN\fR] [" \-\-json ]
+The route log: what moved, and why.
+.TP
+.BR status " [" \-\-json ]
+The daemon, the lamp and where the headset's presence comes from.
+.TP
+.B bar
+The waybar module: one JSON line per change.
+.TP
+.B daemon
+Run the daemon in the foreground.
+.TP
+.B restart
+Restart the daemon and the drawer.
+.SH FILES
+.TP
+.I ~/.config/points/config.toml
+Devices, the route, the presence probe, the pop-up and the drawer.
+.TP
+.I ~/.local/state/points/route.log
+Every change of output, input or mute, with its reason.
+.SH SEE ALSO
+.BR wpctl (1),
+.BR wireplumber (1)

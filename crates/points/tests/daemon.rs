@@ -1,0 +1,207 @@
+//! The real daemon and CLI against stand-ins: `pw-dump` prints a dump of a
+//! real desk and waits, `wpctl` writes what it was asked to a file, and
+//! `coupler` follows Coupler's contract (`devices --json`, then `watch
+//! --json` turning the headset on). Nothing here reaches the desktop's
+//! PipeWire, Hyprland or Coupler.
+
+#![cfg(target_os = "linux")]
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_points");
+
+struct Desk {
+    dir: PathBuf,
+    daemon: Child,
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+const CONFIG: &str = r#"
+[device.arctis]
+name = "Arctis"
+sink = ["alsa_output.usb-SteelSeries_Arctis_Nova_Pro_Wireless*"]
+present = "headset"
+coupler = "arctis"
+[device.desk]
+name = "Desk"
+sink = ["alsa_output.usb-Focusrite_Scarlett_Solo_4th_Gen_*HiFi__Line1__sink"]
+[device.agents]
+name = "Agents"
+sink = ["agents_mute"]
+silent = true
+[device.yeti]
+name = "Yeti X"
+source = ["alsa_input.usb-Blue_Microphones_Yeti_X*"]
+[route]
+output = ["arctis", "desk"]
+input = ["yeti"]
+[presence]
+fallback = ""
+"#;
+
+impl Desk {
+    fn new(name: &str) -> Desk {
+        let dir = std::env::temp_dir().join(format!("points-e2e-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join("bin");
+        for d in ["bin", "config", "state", "run", "xdg"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../points-core/fixtures/pw-dump.json");
+        script(
+            &bin.join("pw-dump"),
+            &format!("cat '{}'\nexec sleep 30", fixture.display()),
+        );
+        script(
+            &bin.join("wpctl"),
+            &format!("echo \"$*\" >> '{}'", dir.join("wpctl.log").display()),
+        );
+        script(
+            &bin.join("coupler"),
+            r#"case "$1" in
+  devices) echo '[{"id":"arctis-nova-pro","kind":"headset","name":"Arctis Nova Pro Wireless","connected":false,"battery_percent":null,"charging":null}]' ;;
+  watch) sleep 1
+         echo '{"id":"arctis-nova-pro","kind":"headset","name":"Arctis Nova Pro Wireless","connected":true,"battery_percent":72,"charging":false}'
+         exec sleep 30 ;;
+esac"#,
+        );
+        std::fs::write(dir.join("config/config.toml"), CONFIG).unwrap();
+        let daemon = cmd(&dir).arg("daemon").spawn().unwrap();
+        let d = Desk { dir, daemon };
+        // Up, and the graph read.
+        d.wait_for(|| {
+            cmd(&d.dir)
+                .args(["status", "--json"])
+                .output()
+                .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("\"live\": true"))
+        });
+        d
+    }
+
+    fn wpctl(&self) -> String {
+        std::fs::read_to_string(self.dir.join("wpctl.log")).unwrap_or_default()
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        let out = cmd(&self.dir).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "points {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn wait_for(&self, f: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            if f() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("timed out; wpctl saw:\n{}", self.wpctl());
+    }
+}
+
+fn cmd(dir: &Path) -> Command {
+    let mut c = Command::new(BIN);
+    let path = format!(
+        "{}:{}",
+        dir.join("bin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    c.env("PATH", path)
+        .env("HOME", dir)
+        .env("POINTS_CONFIG_DIR", dir.join("config"))
+        .env("POINTS_STATE_DIR", dir.join("state"))
+        .env("POINTS_RUNTIME_DIR", dir.join("run"))
+        .env("XDG_RUNTIME_DIR", dir.join("xdg"))
+        .env("POINTS_NO_BOARD", "1")
+        .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+        .env_remove("WAYLAND_DISPLAY");
+    c
+}
+
+#[test]
+fn the_headset_coming_on_moves_the_output() {
+    let d = Desk::new("headset");
+    // The base station's sink is node 85 in the fixture.
+    d.wait_for(|| d.wpctl().contains("set-default 85"));
+    let why = d.run(&["why"]);
+    assert!(why.contains("Arctis on"), "{why}");
+    let status = d.run(&["status"]);
+    assert!(status.contains("Coupler"), "{status}");
+}
+
+#[test]
+fn keys_and_picks_go_through_wpctl() {
+    let d = Desk::new("keys");
+    // The desk is the default (node 83, at 50%): up 5 lands on 55%.
+    let said = d.run(&["vol", "+5"]);
+    assert!(said.contains("Desk 55%"), "{said}");
+    d.wait_for(|| d.wpctl().contains("set-volume 83 0.5500"));
+    // Held keys step from the last value, not the one PipeWire has yet.
+    d.run(&["vol", "+5", "--quiet"]);
+    d.wait_for(|| d.wpctl().contains("set-volume 83 0.6000"));
+    d.run(&["mute"]);
+    d.wait_for(|| d.wpctl().contains("set-mute 83 1"));
+    d.run(&["vol", "-5", "--input"]);
+    d.wait_for(|| d.wpctl().contains("set-volume 73 0.6000"));
+    let said = d.run(&["pick", "agents"]);
+    assert!(said.contains("Agents"), "{said}");
+    d.wait_for(|| d.wpctl().contains("set-default 31"));
+    let ls = d.run(&["ls", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&ls).unwrap();
+    assert!(
+        v["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["label"] == "Desk")
+    );
+    let err = cmd(&d.dir).args(["pick", "kazoo"]).output().unwrap();
+    assert!(!err.status.success());
+    assert!(String::from_utf8_lossy(&err.stderr).contains("no output matches"));
+}
+
+#[test]
+fn workspace_mutes_are_kept() {
+    let d = Desk::new("workspaces");
+    let said = d.run(&["mute-workspace", "7"]);
+    assert!(said.contains("Workspace 7 is muted"), "{said}");
+    let state = std::fs::read_to_string(d.dir.join("state/state.json")).unwrap();
+    assert!(
+        state.contains("\"7\"") && state.contains("\"10\""),
+        "{state}"
+    );
+    let said = d.run(&["mute-workspace", "7"]);
+    assert!(said.contains("plays sound again"), "{said}");
+    let bar = Command::new("timeout")
+        .args(["2", BIN, "bar"])
+        .envs(cmd(&d.dir).get_envs().filter_map(|(k, v)| Some((k, v?))))
+        .output()
+        .unwrap();
+    let first = String::from_utf8_lossy(&bar.stdout);
+    let line: serde_json::Value = serde_json::from_str(first.lines().next().unwrap()).unwrap();
+    assert!(
+        line["text"].as_str().unwrap().contains("Desk 50"),
+        "{first}"
+    );
+}

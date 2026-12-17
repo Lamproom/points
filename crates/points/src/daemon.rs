@@ -1,0 +1,949 @@
+//! The daemon: the PipeWire graph, Hyprland's windows and Coupler's word
+//! on the headset come in on their own threads; each change runs
+//! [`react`] under one lock, which applies the route rules
+//! (`points_core::route`) and the workspace mutes (`points_core::wsmute`),
+//! hands the `wpctl` calls to the worker thread, and sends the bar and the
+//! drawer what changed. Nothing polls: the fallback presence probe is the
+//! one timer, and only while Coupler is away.
+
+use crate::hypr;
+use crate::presence::{self, Heard};
+use crate::pw::{self, Cmd};
+use anyhow::Result;
+use points_core::config::{Config, Presence};
+use points_core::graph::{Class, Graph};
+use points_core::model::{self, Endpoint, LogLine, Snapshot, World};
+use points_core::protocol::{Change, Event, Osd, Reply, Request, Session, SubKind, Target};
+use points_core::route::{self, Heard as HeardMap, Moment, Present};
+use points_core::transport::{Listener, Stream};
+use points_core::wsmute::{self, Ledger, Windows};
+use points_core::{journal, now_ms, paths};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+pub struct State {
+    cfg: Config,
+    cfg_error: Option<String>,
+    graph: Graph,
+    /// pw-dump is running and has sent its first dump.
+    live: bool,
+    heard: HeardMap,
+    /// Where presence comes from: coupler, fallback or none.
+    source: String,
+    /// Presence as of the last decision; empty until the graph is read.
+    present: Present,
+    windows: Windows,
+    ledger: Ledger,
+    muted: BTreeSet<String>,
+    log: VecDeque<LogLine>,
+    /// The silent sink is the output because you picked it.
+    picked_silent: bool,
+    /// The last move per class, so a failed one is not retried at once.
+    moved: BTreeMap<Class, (u32, Instant)>,
+    /// Volumes set but not yet seen in the graph, so held keys step from
+    /// the last one.
+    pending: BTreeMap<u32, (f64, Instant)>,
+    bars: Vec<Sub>,
+    boards: Vec<Sub>,
+    /// A show the drawer has not received yet because it is still starting.
+    pending_event: Option<Event>,
+    board_started: Option<Instant>,
+    session: Option<Session>,
+    last_bar: String,
+    last_snapshot: String,
+    next_sub: u64,
+}
+
+pub struct Daemon {
+    state: Mutex<State>,
+    cmds: mpsc::Sender<(Cmd, String)>,
+    /// Starts `points-board`; off in tests (`POINTS_NO_BOARD=1`).
+    board: bool,
+    /// Leaves PipeWire alone: reads, never writes (`POINTS_DRY_RUN=1`).
+    dry: bool,
+}
+
+pub type Shared = Arc<Daemon>;
+
+impl Daemon {
+    pub fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn send_line(s: &mut Stream, line: &str) -> bool {
+    s.write_all(line.as_bytes())
+        .and_then(|_| s.write_all(b"\n"))
+        .and_then(|_| s.flush())
+        .is_ok()
+}
+
+/// Lines a subscriber may fall behind by before it counts as stuck.
+const SUB_QUEUE: usize = 64;
+
+/// A bar or drawer subscription, written by its own thread, so a reader
+/// that stops reading never holds up the lock.
+struct Sub {
+    id: u64,
+    tx: mpsc::SyncSender<String>,
+}
+
+impl Sub {
+    fn new(id: u64, mut s: Stream) -> Sub {
+        let (tx, rx) = mpsc::sync_channel::<String>(SUB_QUEUE);
+        std::thread::spawn(move || {
+            for line in rx {
+                if !send_line(&mut s, &line) {
+                    break;
+                }
+            }
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        });
+        Sub { id, tx }
+    }
+
+    fn send(&self, line: &str) -> bool {
+        self.tx.try_send(line.to_string()).is_ok()
+    }
+}
+
+fn broadcast(subs: &mut Vec<Sub>, line: &str) -> usize {
+    subs.retain(|s| s.send(line));
+    subs.len()
+}
+
+fn event_line(e: &Event) -> String {
+    serde_json::to_string(e).unwrap_or_default()
+}
+
+fn snapshot(st: &State) -> Snapshot {
+    let log: Vec<LogLine> = st.log.iter().cloned().collect();
+    model::build(World {
+        cfg: &st.cfg,
+        graph: &st.graph,
+        present: &st.present,
+        windows: &st.windows,
+        ledger: &st.ledger,
+        muted: &st.muted,
+        procs: &wsmute::Proc,
+        presence: &st.source,
+        log: &log,
+        config_error: st.cfg_error.clone(),
+        live: st.live,
+    })
+}
+
+/// Sends the bar its line and the drawer a snapshot, each when it changed.
+fn refresh(st: &mut State) {
+    let snap = snapshot(st);
+    let line = serde_json::to_string(&points_core::bar::line(&snap)).unwrap_or_default();
+    if line != st.last_bar {
+        broadcast(&mut st.bars, &line);
+        st.last_bar = line;
+    }
+    let ev = event_line(&Event::Snapshot {
+        snapshot: Box::new(snap),
+    });
+    if ev != st.last_snapshot {
+        broadcast(&mut st.boards, &ev);
+        st.last_snapshot = ev;
+    }
+}
+
+fn log(st: &mut State, kind: &str, what: &str, why: &str) {
+    let line = LogLine {
+        at: now_ms(),
+        kind: kind.into(),
+        what: what.into(),
+        why: why.into(),
+    };
+    eprintln!("points: {}", journal::render(&line));
+    journal::append(&paths::route_log(), &line);
+    st.log.push_back(line);
+    while st.log.len() > journal::KEEP {
+        st.log.pop_front();
+    }
+}
+
+/// Hands a `wpctl` call to the worker, unless this is a dry run.
+fn exec(d: &Shared, cmd: Cmd, what: &str) {
+    if d.dry {
+        eprintln!("points: dry run, not {what}: {cmd:?}");
+        return;
+    }
+    let _ = d.cmds.send((cmd, what.to_string()));
+}
+
+/// The pop-up, to the drawer process (started when none is connected).
+fn osd(d: &Shared, st: &mut State, osd: Osd) {
+    let ev = Event::Osd { osd };
+    if broadcast(&mut st.boards, &event_line(&ev)) == 0 {
+        st.pending_event = Some(ev);
+        start_board(d, st);
+    }
+}
+
+fn osd_for(e: &Endpoint, note: &str) -> Osd {
+    Osd {
+        icon: e.icon.clone(),
+        title: e.label.clone(),
+        value: e.volume,
+        muted: e.muted,
+        note: note.into(),
+    }
+}
+
+/// Applies the rules to what changed, then tells the bar and the drawer.
+fn react(d: &Shared, st: &mut State) {
+    if st.live {
+        let now = route::presence(&st.cfg, &st.graph, &st.heard);
+        if st.present.is_empty() {
+            // The start: what the graph says, with nothing heard yet, so
+            // Coupler's first word is a change.
+            st.present = route::presence(&st.cfg, &st.graph, &HeardMap::new());
+        }
+        for class in [Class::Sink, Class::Source] {
+            let m = Moment {
+                cfg: &st.cfg,
+                graph: &st.graph,
+                before: &st.present,
+                now: &now,
+                picked_silent: st.picked_silent,
+            };
+            let Some(mv) = route::decide(&m, class) else {
+                continue;
+            };
+            let recent = st
+                .moved
+                .get(&class)
+                .is_some_and(|(to, at)| *to == mv.to && at.elapsed() < Duration::from_secs(5));
+            if recent {
+                continue;
+            }
+            st.moved.insert(class, (mv.to, Instant::now()));
+            let output = class == Class::Sink;
+            if output {
+                st.picked_silent = false;
+            }
+            log(st, if output { "out" } else { "in" }, &mv.label, &mv.why);
+            exec(d, Cmd::Default(mv.to), &format!("moving to {}", mv.label));
+            if output {
+                let snap = snapshot(st);
+                if let Some(e) = snap.outputs.iter().find(|e| e.id == mv.to) {
+                    let o = osd_for(e, &mv.why);
+                    osd(d, st, o);
+                }
+            }
+        }
+        st.present = now;
+        mute_workspaces(d, st);
+    }
+    refresh(st);
+}
+
+fn mute_workspaces(d: &Shared, st: &mut State) {
+    let streams: Vec<wsmute::Stream> = st
+        .graph
+        .of(Class::Playback)
+        .map(|n| wsmute::Stream {
+            id: n.id,
+            app: n.app_name().to_string(),
+            pid: st.graph.stream_pid(n),
+            muted: st.graph.level(n).is_some_and(|l| l.mute),
+        })
+        .collect();
+    let apps_before = st.ledger.apps.clone();
+    let acts = wsmute::reconcile(
+        &streams,
+        &st.windows,
+        &st.muted,
+        &mut st.ledger,
+        &wsmute::Proc,
+    );
+    for a in acts {
+        match a {
+            wsmute::Act::Mute { id, app } => {
+                log(st, "mute", &app, "on a muted workspace");
+                exec(d, Cmd::Mute(id, true), &format!("muting {app}"));
+            }
+            wsmute::Act::Unmute { id, app } => {
+                log(st, "mute", &app, "unmuted: off the muted workspace");
+                exec(d, Cmd::Mute(id, false), &format!("unmuting {app}"));
+            }
+        }
+    }
+    if st.ledger.apps != apps_before {
+        save_state(st);
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Saved {
+    #[serde(default)]
+    muted_workspaces: Option<Vec<String>>,
+    #[serde(default)]
+    muted_apps: BTreeSet<String>,
+}
+
+fn save_state(st: &State) {
+    let path = paths::state_file();
+    if let Some(dir) = path.parent() {
+        let _ = paths::private_dir(dir);
+    }
+    let saved = Saved {
+        muted_workspaces: Some(st.muted.iter().cloned().collect()),
+        muted_apps: st.ledger.apps.clone(),
+    };
+    let tmp = path.with_extension("tmp");
+    if let Ok(text) = serde_json::to_string_pretty(&saved)
+        && std::fs::write(&tmp, text).is_ok()
+    {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+/// The saved state, else what workspace-mute.py left behind, else the
+/// config's.
+fn load_state(cfg: &Config) -> (BTreeSet<String>, BTreeSet<String>) {
+    if let Some(s) = std::fs::read_to_string(paths::state_file())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Saved>(&t).ok())
+    {
+        let ws = s
+            .muted_workspaces
+            .map(|v| v.into_iter().collect())
+            .unwrap_or_else(|| cfg.workspaces.muted.iter().cloned().collect());
+        return (ws, s.muted_apps);
+    }
+    let old = paths::legacy_workspace_mute_dir();
+    let ws: BTreeSet<String> = match std::fs::read_to_string(old.join("workspaces")) {
+        Ok(t) => t
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect(),
+        Err(_) => cfg.workspaces.muted.iter().cloned().collect(),
+    };
+    let apps: BTreeSet<String> = std::fs::read_to_string(old.join("muted-apps.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    (ws, apps)
+}
+
+/// Starts `points-board`, preferring the one installed next to `points`,
+/// at most every 5 seconds.
+fn start_board(d: &Shared, st: &mut State) {
+    if !d.board
+        || st
+            .board_started
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+    {
+        return;
+    }
+    st.board_started = Some(Instant::now());
+    let local = paths::exe()
+        .as_ref()
+        .and_then(|e| e.parent())
+        .map(|dir| dir.join("points-board"))
+        .filter(|p| p.exists());
+    let bin = local
+        .map(|p| p.into_os_string())
+        .unwrap_or_else(|| "points-board".into());
+    let mut cmd = std::process::Command::new(&bin);
+    cmd.stdin(std::process::Stdio::null());
+    for (var, value) in st.session.as_ref().map(Session::vars).into_iter().flatten() {
+        match value {
+            Some(v) => cmd.env(var, v),
+            None => cmd.env_remove(var),
+        };
+    }
+    if let Some(dir) = std::env::var_os("POINTS_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+        cmd.env(
+            "BAR_ANCHOR_RUNTIME_DIR",
+            std::path::PathBuf::from(dir).join("bar-anchor"),
+        );
+    }
+    if let Ok(f) = paths::open_log(&paths::board_log())
+        && let Ok(f2) = f.try_clone()
+    {
+        cmd.stdout(f).stderr(f2);
+    }
+    match cmd.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => eprintln!("points: cannot start {}: {e}", bin.to_string_lossy()),
+    }
+}
+
+/// Delivers a show or toggle to the drawer, starting it when none is
+/// connected.
+fn to_board(d: &Shared, st: &mut State, ev: Event, session: Option<Session>) {
+    if session.is_some() {
+        st.session = session;
+    }
+    if broadcast(&mut st.boards, &event_line(&ev)) > 0 {
+        return;
+    }
+    let show = match ev {
+        Event::Toggle { anchor, view } | Event::Show { anchor, view } => {
+            Event::Show { anchor, view }
+        }
+        other => other,
+    };
+    if matches!(show, Event::Hide) {
+        return;
+    }
+    st.pending_event = Some(show);
+    st.board_started = None;
+    start_board(d, st);
+}
+
+fn subscribe(d: &Shared, kind: SubKind, w: Stream) -> Option<u64> {
+    let mut st = d.lock();
+    st.next_sub += 1;
+    let id = st.next_sub;
+    let sub = Sub::new(id, w);
+    match kind {
+        SubKind::Board => {
+            let mut ok = sub.send(&event_line(&Event::Snapshot {
+                snapshot: Box::new(snapshot(&st)),
+            }));
+            if let Some(p) = st.pending_event.take() {
+                ok &= sub.send(&event_line(&p));
+            }
+            ok.then(|| st.boards.push(sub))?;
+        }
+        SubKind::Bar => {
+            let line =
+                serde_json::to_string(&points_core::bar::line(&snapshot(&st))).unwrap_or_default();
+            sub.send(&line).then(|| st.bars.push(sub))?;
+        }
+    }
+    Some(id)
+}
+
+fn unsubscribe(d: &Shared, id: u64) {
+    let mut st = d.lock();
+    st.bars.retain(|s| s.id != id);
+    st.boards.retain(|s| s.id != id);
+}
+
+fn retire(st: &mut State) -> ! {
+    broadcast(&mut st.boards, &event_line(&Event::Quit));
+    std::thread::sleep(Duration::from_millis(200));
+    std::process::exit(0);
+}
+
+/// What a volume or mute request acts on: its id, its name, its volume
+/// (a pending one first), whether it is muted, and the endpoint when it is
+/// a device rather than an app.
+struct Resolved {
+    id: u32,
+    name: String,
+    volume: Option<f64>,
+    muted: bool,
+    endpoint: Option<Endpoint>,
+}
+
+/// The endpoint or stream a target means, with its current volume (a
+/// pending one first) and mute.
+fn resolve(st: &State, target: Target) -> Result<Resolved, String> {
+    let snap = snapshot(st);
+    let ep = match target {
+        Target::Output => Some(snap.output().cloned().ok_or("no output device")?),
+        Target::Input => Some(snap.input().cloned().ok_or("no input device")?),
+        Target::Node { id } => snap
+            .outputs
+            .iter()
+            .chain(&snap.inputs)
+            .find(|e| e.id == id)
+            .cloned(),
+    };
+    let (id, name, vol, muted) = match (&ep, target) {
+        (Some(e), _) => (e.id, e.label.clone(), e.volume, e.muted),
+        (None, Target::Node { id }) => {
+            let a = snap
+                .apps
+                .iter()
+                .find(|a| a.id == id)
+                .ok_or_else(|| format!("nothing has the id {id}"))?;
+            (a.id, a.app.clone(), a.volume, a.muted)
+        }
+        (None, _) => return Err("nothing to change".into()),
+    };
+    let vol = match st.pending.get(&id) {
+        Some((v, at)) if at.elapsed() < Duration::from_millis(1500) => Some(*v),
+        _ => vol,
+    };
+    Ok(Resolved {
+        id,
+        name,
+        volume: vol,
+        muted,
+        endpoint: ep,
+    })
+}
+
+fn volume(d: &Shared, target: Target, change: Change, show: bool) -> Reply {
+    let mut st = d.lock();
+    let Resolved {
+        id,
+        name,
+        volume: vol,
+        muted,
+        endpoint: ep,
+    } = match resolve(&st, target) {
+        Ok(r) => r,
+        Err(e) => return Reply::err(e),
+    };
+    // Never past the config's most by a key or slider, but a device
+    // someone boosted elsewhere can still come down from there.
+    let cur = vol.unwrap_or(0.0);
+    let ceiling = (st.cfg.volume.max.max(1) as f64 / 100.0).max(cur);
+    let next = change.apply(cur, ceiling);
+    st.pending.insert(id, (next, Instant::now()));
+    exec(d, Cmd::Volume(id, next), &format!("setting {name}"));
+    // A key that turns it up while muted means "I want to hear it".
+    let unmute = muted && matches!(change, Change::Step { by } if by > 0);
+    if unmute {
+        exec(d, Cmd::Mute(id, false), &format!("unmuting {name}"));
+    }
+    if show && let Some(e) = ep {
+        let o = Osd {
+            value: Some(next),
+            muted: muted && !unmute,
+            ..osd_for(&e, "")
+        };
+        osd(d, &mut st, o);
+    }
+    Reply::said(format!("{name} {:.0}%", next * 100.0))
+}
+
+fn mute(d: &Shared, target: Target, on: Option<bool>, show: bool) -> Reply {
+    let mut st = d.lock();
+    let Resolved {
+        id,
+        name,
+        volume: vol,
+        muted,
+        endpoint: ep,
+    } = match resolve(&st, target) {
+        Ok(r) => r,
+        Err(e) => return Reply::err(e),
+    };
+    let on = on.unwrap_or(!muted);
+    exec(d, Cmd::Mute(id, on), &format!("muting {name}"));
+    if ep.is_some() {
+        log(
+            &mut st,
+            "mute",
+            &name,
+            if on { "you muted it" } else { "you unmuted it" },
+        );
+    }
+    if show && let Some(e) = ep {
+        let o = Osd {
+            value: vol,
+            muted: on,
+            ..osd_for(&e, "")
+        };
+        osd(d, &mut st, o);
+    }
+    Reply::said(format!("{name} {}", if on { "muted" } else { "unmuted" }))
+}
+
+fn pick(d: &Shared, input: bool, name: &str) -> Reply {
+    let mut st = d.lock();
+    let snap = snapshot(&st);
+    let list = if input { &snap.inputs } else { &snap.outputs };
+    let Some(e) = model::find(list, name) else {
+        let names: Vec<&str> = list.iter().map(|e| e.label.as_str()).collect();
+        return Reply::err(format!(
+            "no {} matches `{name}` (there is {})",
+            if input { "input" } else { "output" },
+            names.join(", ")
+        ));
+    };
+    let e = e.clone();
+    set_default(d, &mut st, &e, input, "you picked it");
+    Reply::said(e.label)
+}
+
+fn set_default(d: &Shared, st: &mut State, e: &Endpoint, input: bool, why: &str) {
+    let class = if input { Class::Source } else { Class::Sink };
+    st.moved.insert(class, (e.id, Instant::now()));
+    if !input {
+        st.picked_silent = e.silent;
+    }
+    log(st, if input { "in" } else { "out" }, &e.label, why);
+    exec(d, Cmd::Default(e.id), &format!("picking {}", e.label));
+    if !input {
+        let mut note = String::new();
+        if e.present == Some(false) {
+            note = format!("{} is off", e.label);
+        } else if e.silent {
+            note = "plays to nowhere".into();
+        }
+        osd(d, st, osd_for(e, &note));
+    }
+}
+
+/// The next present output (or input) after the default, skipping silent
+/// ones.
+fn cycle(d: &Shared, input: bool) -> Reply {
+    let mut st = d.lock();
+    let snap = snapshot(&st);
+    let list = if input { &snap.inputs } else { &snap.outputs };
+    let usable: Vec<&Endpoint> = list
+        .iter()
+        .filter(|e| !e.silent && e.present != Some(false))
+        .collect();
+    if usable.is_empty() {
+        return Reply::err("nothing to switch to");
+    }
+    let at = usable.iter().position(|e| e.default);
+    let next = usable[at.map(|i| (i + 1) % usable.len()).unwrap_or(0)].clone();
+    set_default(d, &mut st, &next, input, "you switched to it");
+    Reply::said(next.label)
+}
+
+fn mute_workspace(d: &Shared, ws: Option<String>) -> Reply {
+    let Some(ws) = ws.or_else(hypr::active_workspace) else {
+        return Reply::err("no workspace given, and Hyprland did not say which is focused");
+    };
+    let mut st = d.lock();
+    let on = !st.muted.contains(&ws);
+    if on {
+        st.muted.insert(ws.clone());
+    } else {
+        st.muted.remove(&ws);
+    }
+    save_state(&st);
+    let what = format!("workspace {ws}");
+    log(
+        &mut st,
+        "ws",
+        &what,
+        if on { "you muted it" } else { "you unmuted it" },
+    );
+    let note = format!(
+        "Muted: {}",
+        if st.muted.is_empty() {
+            "none".to_string()
+        } else {
+            st.muted.iter().cloned().collect::<Vec<_>>().join(", ")
+        }
+    );
+    let o = Osd {
+        icon: "speaker".into(),
+        title: format!("Workspace {ws}"),
+        value: None,
+        muted: on,
+        note,
+    };
+    osd(d, &mut st, o);
+    react(d, &mut st);
+    Reply::said(format!(
+        "Workspace {ws} {}",
+        if on { "is muted" } else { "plays sound again" }
+    ))
+}
+
+fn handle(d: Shared, stream: Stream) {
+    let Ok(read_half) = stream.try_clone() else {
+        return;
+    };
+    let mut writer = stream;
+    let mut lines = BufReader::new(read_half).lines();
+    while let Some(Ok(line)) = lines.next() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let req: Request = match serde_json::from_str(&line) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = send_line(
+                    &mut writer,
+                    &serde_json::to_string(&Reply::err(format!("bad request: {e}")))
+                        .unwrap_or_default(),
+                );
+                continue;
+            }
+        };
+        let reply = match req {
+            Request::Ping => Reply {
+                version: Some(points_core::version()),
+                stale: paths::exe_replaced(),
+                ..Reply::ok()
+            },
+            Request::Quit => {
+                let _ = send_line(
+                    &mut writer,
+                    &serde_json::to_string(&Reply::ok()).unwrap_or_default(),
+                );
+                retire(&mut d.lock());
+            }
+            Request::Snapshot => Reply {
+                snapshot: Some(Box::new(snapshot(&d.lock()))),
+                ..Reply::ok()
+            },
+            Request::Subscribe { kind, .. } => {
+                let _ = writer.set_write_timeout(Some(Duration::from_secs(2)));
+                let Some(id) = subscribe(&d, kind, writer) else {
+                    return;
+                };
+                while let Some(Ok(_)) = lines.next() {}
+                unsubscribe(&d, id);
+                return;
+            }
+            Request::Toggle {
+                anchor,
+                session,
+                view,
+            } => {
+                let mut st = d.lock();
+                to_board(&d, &mut st, Event::Toggle { anchor, view }, session);
+                Reply::ok()
+            }
+            Request::Show {
+                anchor,
+                session,
+                view,
+            } => {
+                let mut st = d.lock();
+                to_board(&d, &mut st, Event::Show { anchor, view }, session);
+                Reply::ok()
+            }
+            Request::Hide => {
+                let mut st = d.lock();
+                st.pending_event = None;
+                broadcast(&mut st.boards, &event_line(&Event::Hide));
+                Reply::ok()
+            }
+            Request::Volume {
+                target,
+                change,
+                osd,
+            } => volume(&d, target, change, osd),
+            Request::Mute { target, on, osd } => mute(&d, target, on, osd),
+            Request::Pick { input, name } => pick(&d, input, &name),
+            Request::Cycle { input } => cycle(&d, input),
+            Request::MuteWorkspace { workspace } => mute_workspace(&d, workspace),
+        };
+        if !send_line(
+            &mut writer,
+            &serde_json::to_string(&reply).unwrap_or_default(),
+        ) {
+            return;
+        }
+    }
+}
+
+/// Runs `wpctl` calls one at a time, off the lock.
+fn worker(rx: mpsc::Receiver<(Cmd, String)>) {
+    for (cmd, what) in rx {
+        if let Err(e) = pw::run(&cmd) {
+            eprintln!("points: {what}: {e}");
+        }
+    }
+}
+
+fn graph_thread(d: Shared) {
+    loop {
+        let why = pw::monitor(|batch| {
+            let mut st = d.lock();
+            st.graph.apply(&batch);
+            st.live = true;
+            react(&d, &mut st);
+        });
+        eprintln!("points: {why}; reading PipeWire again in 2s");
+        {
+            let mut st = d.lock();
+            st.live = false;
+            st.graph = Graph::new();
+            st.present.clear();
+            refresh(&mut st);
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+fn windows_thread(d: Shared) {
+    let (tx, rx) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        hypr::watch(move || {
+            let _ = tx.send(());
+        })
+    });
+    while rx.recv().is_ok() {
+        // A burst of events (a workspace of windows moving) is one look.
+        std::thread::sleep(Duration::from_millis(50));
+        while rx.try_recv().is_ok() {}
+        let Some(windows) = hypr::clients() else {
+            continue;
+        };
+        let mut st = d.lock();
+        if st.windows != windows {
+            st.windows = windows;
+            react(&d, &mut st);
+        }
+    }
+}
+
+fn presence_thread(d: Shared) {
+    let (coupler, fallback, every, wanted) = {
+        let st = d.lock();
+        let wanted = st
+            .cfg
+            .device
+            .values()
+            .any(|dv| dv.present == Presence::Headset);
+        (
+            st.cfg.presence.coupler.clone(),
+            st.cfg.presence.fallback.clone(),
+            st.cfg.fallback_every(),
+            wanted,
+        )
+    };
+    if !wanted {
+        d.lock().source = "none".into();
+        return;
+    }
+    let dd = d.clone();
+    presence::run(coupler, fallback, every, move |heard| {
+        let mut st = dd.lock();
+        let changed = match heard {
+            Heard::Source(s) => {
+                let changed = st.source != s;
+                if changed && s == "fallback" {
+                    log(
+                        &mut st,
+                        "probe",
+                        "fallback",
+                        "Coupler is away: asking headsetcontrol",
+                    );
+                } else if changed && s == "coupler" {
+                    log(
+                        &mut st,
+                        "probe",
+                        "coupler",
+                        "hearing the headset from Coupler",
+                    );
+                }
+                st.source = s;
+                changed
+            }
+            Heard::Devices(list) => {
+                let cfg = st.cfg.clone();
+                points_core::coupler::hear(&cfg, &mut st.heard, &list)
+            }
+            Heard::Probe(on) => {
+                let keys: Vec<String> = st
+                    .cfg
+                    .device
+                    .iter()
+                    .filter(|(_, dv)| dv.present == Presence::Headset)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                let mut changed = false;
+                for k in keys {
+                    changed |= st.heard.insert(k, on) != Some(on);
+                }
+                changed
+            }
+        };
+        if changed {
+            react(&dd, &mut st);
+        }
+    });
+}
+
+/// `points daemon`.
+pub fn run() -> Result<i32> {
+    let (cfg, cfg_error) = Config::load();
+    if let Some(e) = &cfg_error {
+        eprintln!("points: {e}; using the defaults");
+    }
+    let Some(lock) = Listener::lock()? else {
+        eprintln!(
+            "points: {}",
+            points_core::transport::AlreadyRunning(paths::socket_path())
+        );
+        return Ok(points_core::transport::ALREADY_RUNNING);
+    };
+    let (muted, apps) = load_state(&cfg);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || worker(rx));
+    let flag = |v: &str| std::env::var_os(v).is_some_and(|x| !x.is_empty() && x != "0");
+    let d: Shared = Arc::new(Daemon {
+        state: Mutex::new(State {
+            cfg,
+            cfg_error,
+            graph: Graph::new(),
+            live: false,
+            heard: HeardMap::new(),
+            source: "none".into(),
+            present: Present::new(),
+            windows: Windows::new(),
+            ledger: Ledger {
+                ours: BTreeSet::new(),
+                apps,
+            },
+            muted,
+            log: journal::read(&paths::route_log(), journal::KEEP).into(),
+            picked_silent: false,
+            moved: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            bars: vec![],
+            boards: vec![],
+            pending_event: None,
+            board_started: None,
+            session: Session::current(),
+            last_bar: String::new(),
+            last_snapshot: String::new(),
+            next_sub: 0,
+        }),
+        cmds: tx,
+        board: !flag("POINTS_NO_BOARD"),
+        dry: flag("POINTS_DRY_RUN"),
+    });
+    let listener = Listener::bind_locked(lock)?;
+    {
+        let st = d.lock();
+        eprintln!(
+            "points: {} (muted workspaces: {})",
+            points_core::version(),
+            st.muted.iter().cloned().collect::<Vec<_>>().join(", ")
+        );
+    }
+    for f in [graph_thread, windows_thread, presence_thread] {
+        let d = d.clone();
+        std::thread::spawn(move || f(d));
+    }
+    // The pop-up needs the drawer process; start it now rather than on the
+    // first key, inside a Wayland session.
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        let mut st = d.lock();
+        start_board(&d, &mut st);
+    }
+    loop {
+        match listener.accept() {
+            Ok(stream) => {
+                let d = d.clone();
+                std::thread::spawn(move || handle(d, stream));
+            }
+            Err(e) => {
+                eprintln!("points: accept: {e}");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+}

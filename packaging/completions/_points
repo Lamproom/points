@@ -1,0 +1,34 @@
+#compdef points
+
+_points() {
+    local -a cmds
+    cmds=(
+        'toggle:open or close the drawer from the clicked lamp'
+        'show:open the drawer'
+        'hide:close the drawer'
+        'vol:change the output or input volume'
+        'mute:mute the output or the mic'
+        'pick:make a device the default'
+        'next:switch to the next device that is on'
+        'mute-workspace:mute or unmute the apps on a workspace'
+        'ls:outputs, inputs and apps'
+        'why:the route log'
+        'status:the daemon and the lamp'
+        'bar:the waybar module'
+        'daemon:run the daemon in the foreground'
+        'restart:restart the daemon and the drawer'
+    )
+    if (( CURRENT == 2 )); then
+        _describe 'command' cmds
+        return
+    fi
+    case $words[2] in
+        toggle|show) _arguments '--center[open at the middle of the bar]' '--view[the view]:view:(mixer devices log)' ;;
+        vol) _arguments '--input[the mic]' '--quiet[no pop-up]' '1:change:(up down +5 -5)' ;;
+        mute) _arguments '--input[the mic]' '--quiet[no pop-up]' '1:state:(on off toggle)' ;;
+        pick|next) _arguments '--input[the mic]' ;;
+        ls|status|why) _arguments '--json[JSON output]' ;;
+    esac
+}
+
+_points "$@"

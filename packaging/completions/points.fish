@@ -1,0 +1,22 @@
+# fish completion for points
+set -l cmds toggle show hide vol mute pick next mute-workspace ls why status bar daemon restart
+complete -c points -f
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a toggle -d 'open or close the drawer'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a show -d 'open the drawer'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a hide -d 'close the drawer'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a vol -d 'change the volume'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a mute -d 'mute the output or the mic'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a pick -d 'make a device the default'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a next -d 'the next device that is on'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a mute-workspace -d 'mute a workspace'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a ls -d 'outputs, inputs and apps'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a why -d 'the route log'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a status -d 'the daemon and the lamp'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a bar -d 'the waybar module'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a daemon -d 'run the daemon'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a restart -d 'restart the daemon'
+complete -c points -n "__fish_seen_subcommand_from toggle show" -l center -d 'open at the middle of the bar'
+complete -c points -n "__fish_seen_subcommand_from toggle show" -l view -xa 'mixer devices log'
+complete -c points -n "__fish_seen_subcommand_from vol mute pick next" -l input -d 'the mic'
+complete -c points -n "__fish_seen_subcommand_from vol mute" -l quiet -d 'no pop-up'
+complete -c points -n "__fish_seen_subcommand_from ls status why" -l json -d 'JSON output'

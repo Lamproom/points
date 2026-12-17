@@ -1,0 +1,599 @@
+//! Command-line entry points.
+
+use anyhow::{Result, anyhow};
+use points_core::config::Config;
+use points_core::model::{Endpoint, Snapshot};
+use points_core::protocol::{Change, Request, Session, SubKind, Target};
+use points_core::{journal, paths};
+use std::io::Write;
+use std::time::Duration;
+
+pub const HELP: &str = "\
+points: where sound goes, with a lamp, a mixer drawer and a volume pop-up
+
+Usage:
+  points toggle [--center] [--view V]  open or close the drawer from the clicked
+                                    lamp; V is mixer, devices or log
+  points show [--center] [--view V] | hide
+  points vol [up|down|+N|-N|N] [--input] [--quiet]
+                                    change the output (or input) volume and
+                                    show the pop-up (--quiet: no pop-up)
+  points mute [on|off|toggle] [--input] [--quiet]
+                                    mute the output (or the mic)
+  points pick [NAME] [--input]      make a device the default by any part of its
+                                    name; no NAME opens the drawer's devices
+  points next [--input]             switch to the next device that is on
+  points mute-workspace [WS]        mute or unmute the apps on a workspace
+                                    (the focused one by default)
+  points ls [--json]                outputs, inputs and the apps playing
+  points why [N] [--json]           the route log: what moved, and why
+  points status [--json]            the daemon, the lamp and the headset's source
+  points bar                        the waybar module (prints JSON lines)
+  points daemon                     run the daemon in the foreground
+  points restart                    restart the daemon and the drawer
+  points --version
+
+Config: ~/.config/points/config.toml
+Route log: ~/.local/state/points/route.log
+";
+
+fn flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
+}
+
+/// The value after `--name` (or in `--name=value`).
+fn option<'a>(args: &'a [String], name: &str) -> Result<Option<&'a str>> {
+    for (i, a) in args.iter().enumerate() {
+        if a == name {
+            return args
+                .get(i + 1)
+                .map(|v| Some(v.as_str()))
+                .ok_or_else(|| anyhow!("{name} needs a value"));
+        }
+        if let Some(v) = a.strip_prefix(name).and_then(|r| r.strip_prefix('=')) {
+            return Ok(Some(v));
+        }
+    }
+    Ok(None)
+}
+
+/// The words that are not flags (and not a flag's value).
+fn words(args: &[String], valued: &[&str]) -> Vec<String> {
+    let mut out = vec![];
+    let mut skip = false;
+    for a in args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if valued.contains(&a.as_str()) {
+            skip = true;
+            continue;
+        }
+        // `-5` is a volume, not a flag.
+        if a.starts_with("--") || (a.starts_with('-') && a[1..].parse::<i32>().is_err()) {
+            continue;
+        }
+        out.push(a.clone());
+    }
+    out
+}
+
+pub fn run(args: &[String]) -> Result<i32> {
+    let rest = args.get(1..).unwrap_or(&[]);
+    match args.first().map(String::as_str) {
+        None | Some("help" | "-h" | "--help") => {
+            print!("{HELP}");
+            Ok(0)
+        }
+        Some("-V" | "--version" | "version") => {
+            println!("points {}", points_core::version());
+            Ok(0)
+        }
+        Some("daemon") => crate::daemon::run(),
+        Some("restart") => restart(),
+        Some("bar") => bar(),
+        Some(cmd @ ("toggle" | "show")) => {
+            let view = option(rest, "--view")?.map(String::from);
+            open(cmd == "toggle", flag(rest, "--center"), view)
+        }
+        Some("hide") => {
+            if points_core::transport::daemon_alive() {
+                send(&Request::Hide)?;
+            }
+            Ok(0)
+        }
+        Some("vol" | "volume") => vol(rest),
+        Some("mute") => mute(rest),
+        Some("pick") => pick(rest),
+        Some("next") => said(&Request::Cycle {
+            input: flag(rest, "--input"),
+        }),
+        Some("mute-workspace") => said(&Request::MuteWorkspace {
+            workspace: words(rest, &[]).first().cloned(),
+        }),
+        Some("ls" | "list") => ls(flag(rest, "--json")),
+        Some("why" | "log") => why(rest),
+        Some("status") => status(flag(rest, "--json")),
+        Some(other) => Err(anyhow!("unknown command `{other}` (try `points --help`)")),
+    }
+}
+
+fn send(req: &Request) -> Result<points_core::protocol::Reply> {
+    ensure_daemon()?;
+    let r = points_core::protocol::request(req)?;
+    match r.error {
+        Some(e) => Err(anyhow!(e)),
+        None => Ok(r),
+    }
+}
+
+/// Sends a request and prints what the daemon says it did.
+fn said(req: &Request) -> Result<i32> {
+    let r = send(req)?;
+    if let Some(s) = r.said {
+        println!("{s}");
+    }
+    Ok(0)
+}
+
+fn target(args: &[String]) -> Target {
+    if flag(args, "--input") {
+        Target::Input
+    } else {
+        Target::Output
+    }
+}
+
+fn vol(args: &[String]) -> Result<i32> {
+    let (cfg, _) = Config::load();
+    let w = words(args, &[]);
+    let Some(arg) = w.first() else {
+        let s = snapshot()?;
+        let e = if flag(args, "--input") {
+            s.input()
+        } else {
+            s.output()
+        };
+        match e {
+            Some(e) => println!("{}", describe(e)),
+            None => println!("no device"),
+        }
+        return Ok(0);
+    };
+    let change = Change::parse(arg, cfg.volume.step)
+        .ok_or_else(|| anyhow!("`{arg}` is not up, down, +N, -N or a percent"))?;
+    said(&Request::Volume {
+        target: target(args),
+        change,
+        osd: !flag(args, "--quiet"),
+    })
+}
+
+fn mute(args: &[String]) -> Result<i32> {
+    let on = match words(args, &[]).first().map(String::as_str) {
+        None | Some("toggle") => None,
+        Some("on") => Some(true),
+        Some("off") => Some(false),
+        Some(other) => return Err(anyhow!("usage: points mute [on|off|toggle], not `{other}`")),
+    };
+    said(&Request::Mute {
+        target: target(args),
+        on,
+        osd: !flag(args, "--quiet"),
+    })
+}
+
+fn pick(args: &[String]) -> Result<i32> {
+    let name = words(args, &[]).join(" ");
+    if name.is_empty() {
+        return open(false, false, Some("devices".into()));
+    }
+    said(&Request::Pick {
+        input: flag(args, "--input"),
+        name,
+    })
+}
+
+fn snapshot() -> Result<Snapshot> {
+    Ok(*send(&Request::Snapshot)?.snapshot.unwrap_or_default())
+}
+
+fn describe(e: &Endpoint) -> String {
+    let vol = e
+        .percent()
+        .map(|p| format!("{p}%"))
+        .unwrap_or_else(|| "-".into());
+    let mut notes = vec![];
+    if e.muted {
+        notes.push("muted");
+    }
+    if e.silent {
+        notes.push("silent");
+    }
+    if e.present == Some(false) {
+        notes.push("off");
+    }
+    let notes = if notes.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", notes.join(", "))
+    };
+    format!("{} {vol}{notes} \u{b7} {}", e.label, e.description)
+}
+
+fn ls(json: bool) -> Result<i32> {
+    let s = snapshot()?;
+    let mut out = std::io::stdout().lock();
+    if json {
+        let v = serde_json::json!({
+            "outputs": s.outputs,
+            "inputs": s.inputs,
+            "apps": s.apps,
+            "level": s.level.as_str(),
+            "presence": s.presence,
+            "muted_workspaces": s.muted_workspaces,
+        });
+        writeln!(out, "{}", serde_json::to_string_pretty(&v)?)?;
+        return Ok(0);
+    }
+    for (head, list) in [("Outputs", &s.outputs), ("Inputs", &s.inputs)] {
+        writeln!(out, "{head}")?;
+        for e in list {
+            let mark = if e.default { "\u{25cf}" } else { " " };
+            writeln!(out, "  {mark} {:>4}  {}", e.id, describe(e))?;
+        }
+    }
+    let apps: Vec<_> = s.apps.iter().collect();
+    if !apps.is_empty() {
+        writeln!(out, "Apps")?;
+        for a in apps {
+            let vol = a
+                .volume
+                .map(|v| format!("{:.0}%", v * 100.0))
+                .unwrap_or_else(|| "-".into());
+            let ws = a
+                .workspace
+                .as_deref()
+                .map(|w| format!(" ws {w}"))
+                .unwrap_or_default();
+            let dir = if a.capture { "from" } else { "to" };
+            let target = a
+                .target
+                .as_deref()
+                .map(|t| format!(" {dir} {t}"))
+                .unwrap_or_default();
+            let muted = if a.held {
+                " (muted: workspace)"
+            } else if a.muted {
+                " (muted)"
+            } else {
+                ""
+            };
+            writeln!(out, "    {:>4}  {} {vol}{muted}{target}{ws}", a.id, a.app)?;
+        }
+    }
+    Ok(0)
+}
+
+/// `points why`: reads the route log itself, so it works while the daemon
+/// is down.
+fn why(args: &[String]) -> Result<i32> {
+    let n = match words(args, &[]).first() {
+        Some(n) => n
+            .parse()
+            .map_err(|_| anyhow!("`{n}` is not a number of lines"))?,
+        None => 20,
+    };
+    let lines = journal::read(&paths::route_log(), n);
+    let mut out = std::io::stdout().lock();
+    if flag(args, "--json") {
+        writeln!(out, "{}", serde_json::to_string_pretty(&lines)?)?;
+        return Ok(0);
+    }
+    if lines.is_empty() {
+        writeln!(out, "Nothing has moved yet.")?;
+    }
+    for l in &lines {
+        writeln!(out, "{}", journal::render(l))?;
+    }
+    Ok(0)
+}
+
+fn status(json: bool) -> Result<i32> {
+    if !points_core::transport::daemon_alive() {
+        if json {
+            println!("null");
+        } else {
+            println!("The Points daemon is not running.");
+        }
+        return Ok(1);
+    }
+    let r = points_core::protocol::request(&Request::Snapshot)?;
+    let s = r.snapshot.map(|b| *b).unwrap_or_default();
+    if json {
+        let v = serde_json::json!({
+            "level": s.level.as_str(),
+            "live": s.live,
+            "output": s.output().map(|e| &e.label),
+            "input": s.input().map(|e| &e.label),
+            "presence": s.presence,
+            "muted_workspaces": s.muted_workspaces,
+            "config_error": s.config_error,
+        });
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        return Ok(0);
+    }
+    let line = |k: &str, v: String| println!("{k:<18}{v}");
+    line("lamp", s.level.as_str().into());
+    line(
+        "pipewire",
+        if s.live { "read" } else { "not read yet" }.into(),
+    );
+    line(
+        "output",
+        s.output().map(describe).unwrap_or_else(|| "none".into()),
+    );
+    line(
+        "input",
+        s.input().map(describe).unwrap_or_else(|| "none".into()),
+    );
+    line(
+        "headset from",
+        match s.presence.as_str() {
+            "coupler" => "Coupler (coupler watch)".into(),
+            "fallback" => "the fallback probe (headsetcontrol), Coupler is away".into(),
+            _ => "nothing (no headset device configured)".into(),
+        },
+    );
+    line(
+        "muted workspaces",
+        if s.muted_workspaces.is_empty() {
+            "none".into()
+        } else {
+            s.muted_workspaces.join(", ")
+        },
+    );
+    if let Some(e) = s.config_error {
+        line("config", format!("problem, using defaults: {e}"));
+    }
+    Ok(0)
+}
+
+/// Asks the daemon to quit and waits until it is gone.
+fn stop_daemon() -> bool {
+    use std::io::{BufRead, BufReader};
+    let Ok(mut s) =
+        points_core::transport::connect_to(&paths::socket_path(), Some(Duration::from_secs(2)))
+    else {
+        return true;
+    };
+    let line = serde_json::to_string(&Request::Quit).unwrap_or_default();
+    if writeln!(s, "{line}").is_err() {
+        return true;
+    }
+    let mut lines = BufReader::new(s).lines();
+    let ok = match lines.next() {
+        Some(Ok(reply)) => {
+            serde_json::from_str::<points_core::protocol::Reply>(&reply).is_ok_and(|r| r.ok)
+        }
+        _ => true,
+    };
+    ok && lines.all(|l| l.is_ok())
+}
+
+/// The daemon runs under systemd when its unit is active.
+fn under_systemd() -> bool {
+    std::process::Command::new("systemctl")
+        .args(["--user", "--quiet", "is-active", "points.service"])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn restart() -> Result<i32> {
+    if under_systemd() {
+        let ok = std::process::Command::new("systemctl")
+            .args(["--user", "restart", "points.service"])
+            .status()?
+            .success();
+        if !ok {
+            return Err(anyhow!("systemctl --user restart points.service failed"));
+        }
+        println!("points: restarted points.service");
+        return Ok(0);
+    }
+    if points_core::transport::daemon_alive() && !stop_daemon() {
+        return Err(anyhow!("the running daemon did not quit"));
+    }
+    start_daemon()?;
+    println!("points: daemon restarted");
+    Ok(0)
+}
+
+/// Starts the daemon in the background when it is not running. One whose
+/// binary an upgrade replaced is swapped for the new one first.
+fn ensure_daemon() -> Result<()> {
+    if points_core::transport::daemon_alive() {
+        let stale = points_core::protocol::request_within(&Request::Ping, Duration::from_secs(1))
+            .is_ok_and(|r| r.stale);
+        if !stale || !stop_daemon() {
+            return Ok(());
+        }
+    }
+    start_daemon()
+}
+
+fn daemon_answers() -> bool {
+    points_core::protocol::request_within(&Request::Ping, Duration::from_millis(500)).is_ok()
+}
+
+/// Starts a daemon in its own session and waits until one answers.
+fn start_daemon() -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let exe = paths::exe().ok_or_else(|| anyhow!("cannot find the points binary"))?;
+    let log = paths::daemon_log();
+    let spawn = || -> Result<std::process::Child> {
+        let out = paths::open_log(&log)?;
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("daemon")
+            .stdin(std::process::Stdio::null())
+            .stdout(out.try_clone()?)
+            .stderr(out);
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        Ok(cmd.spawn()?)
+    };
+    let mut child = spawn()?;
+    let mut tries = 0;
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        if daemon_answers() {
+            std::thread::spawn(move || child.wait());
+            return Ok(());
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            tries += 1;
+            if status.code() != Some(points_core::transport::ALREADY_RUNNING) || tries > 3 {
+                break;
+            }
+            child = spawn()?;
+        }
+    }
+    Err(anyhow!("the daemon did not start; see {}", log.display()))
+}
+
+fn open(toggle: bool, center: bool, view: Option<String>) -> Result<i32> {
+    let (cfg, _) = Config::load();
+    // Ask the compositor first: the cursor is still on the lamp.
+    let hint = points_core::waybar::load_layout()
+        .unwrap_or_default()
+        .hint();
+    let anchor = bar_anchor::anchor(&cfg.bar.namespace, hint, center);
+    let session = Session::current();
+    send(&if toggle {
+        Request::Toggle {
+            anchor,
+            session,
+            view,
+        }
+    } else {
+        Request::Show {
+            anchor,
+            session,
+            view,
+        }
+    })?;
+    Ok(0)
+}
+
+/// Runs the new `points bar` in this process after an upgrade replaced the
+/// binary.
+fn reexec_bar() {
+    use std::os::unix::process::CommandExt;
+    if let Some(exe) = paths::exe() {
+        let err = std::process::Command::new(exe).arg("bar").exec();
+        eprintln!("points: cannot restart the bar module: {err}");
+    }
+}
+
+/// The waybar module: a JSON line per change, straight from the daemon.
+fn bar() -> Result<i32> {
+    let offline = serde_json::to_string(&points_core::bar::offline())?;
+    let mut out = std::io::stdout().lock();
+    let mut last = String::new();
+    let mut started: Option<std::time::Instant> = None;
+    loop {
+        if paths::exe_replaced() {
+            reexec_bar();
+        }
+        match points_core::protocol::subscribe_raw(SubKind::Bar) {
+            Ok(lines) => {
+                for line in lines {
+                    let Ok(line) = line else { break };
+                    if line != last {
+                        writeln!(out, "{line}")?;
+                        out.flush()?;
+                        last = line;
+                    }
+                }
+            }
+            Err(_) if started.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) => {
+                started = Some(std::time::Instant::now());
+                let _ = ensure_daemon();
+                continue;
+            }
+            Err(_) => {}
+        }
+        if last != offline {
+            writeln!(out, "{offline}")?;
+            out.flush()?;
+            last = offline.clone();
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(a: &[&str]) -> Vec<String> {
+        a.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn arguments() {
+        assert_eq!(words(&s(&["-5", "--input"]), &[]), ["-5"]);
+        assert_eq!(words(&s(&["+5", "--quiet"]), &[]), ["+5"]);
+        assert_eq!(
+            words(&s(&["--view", "log", "arctis", "-x"]), &["--view"]),
+            ["arctis"]
+        );
+        assert_eq!(
+            option(&s(&["--view=devices"]), "--view").unwrap(),
+            Some("devices")
+        );
+        assert!(option(&s(&["--view"]), "--view").is_err());
+    }
+
+    /// Every command and flag is in the man page and the completions.
+    #[test]
+    fn documented() {
+        let man = include_str!("../../../packaging/man/points.1");
+        let bash = include_str!("../../../packaging/completions/points.bash");
+        let zsh = include_str!("../../../packaging/completions/_points");
+        let fish = include_str!("../../../packaging/completions/points.fish");
+        for word in [
+            "toggle",
+            "show",
+            "hide",
+            "vol",
+            "mute",
+            "pick",
+            "next",
+            "mute-workspace",
+            "ls",
+            "why",
+            "status",
+            "bar",
+            "daemon",
+            "restart",
+            "--input",
+            "--quiet",
+            "--json",
+            "--center",
+            "--view",
+        ] {
+            assert!(HELP.contains(word), "help lacks {word}");
+            for (name, text) in [("man", man), ("bash", bash), ("zsh", zsh), ("fish", fish)] {
+                let w = word.trim_start_matches('-');
+                assert!(text.contains(w), "{name} lacks {word}");
+            }
+        }
+    }
+}
