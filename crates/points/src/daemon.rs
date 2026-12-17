@@ -46,6 +46,9 @@ pub struct State {
     /// Volumes set but not yet seen in the graph, so held keys step from
     /// the last one.
     pending: BTreeMap<u32, (f64, Instant)>,
+    /// Workspace mutes sent but not yet seen in the graph, so the next
+    /// change does not send (and log) them again.
+    sent_mutes: BTreeMap<u32, (bool, Instant)>,
     bars: Vec<Sub>,
     boards: Vec<Sub>,
     /// A show the drawer has not received yet because it is still starting.
@@ -245,14 +248,23 @@ fn react(d: &Shared, st: &mut State) {
 }
 
 fn mute_workspaces(d: &Shared, st: &mut State) {
+    let sent = &mut st.sent_mutes;
+    sent.retain(|_, (_, at)| at.elapsed() < Duration::from_millis(1500));
     let streams: Vec<wsmute::Stream> = st
         .graph
         .of(Class::Playback)
-        .map(|n| wsmute::Stream {
-            id: n.id,
-            app: n.app_name().to_string(),
-            pid: st.graph.stream_pid(n),
-            muted: st.graph.level(n).is_some_and(|l| l.mute),
+        .map(|n| {
+            let muted = st.graph.level(n).is_some_and(|l| l.mute);
+            wsmute::Stream {
+                id: n.id,
+                app: n.app_name().to_string(),
+                pid: st.graph.stream_pid(n),
+                // What was just sent, until PipeWire says it happened.
+                muted: match sent.get(&n.id) {
+                    Some((want, _)) if *want != muted => *want,
+                    _ => muted,
+                },
+            }
         })
         .collect();
     let apps_before = st.ledger.apps.clone();
@@ -266,10 +278,12 @@ fn mute_workspaces(d: &Shared, st: &mut State) {
     for a in acts {
         match a {
             wsmute::Act::Mute { id, app } => {
+                st.sent_mutes.insert(id, (true, Instant::now()));
                 log(st, "mute", &app, "on a muted workspace");
                 exec(d, Cmd::Mute(id, true), &format!("muting {app}"));
             }
             wsmute::Act::Unmute { id, app } => {
+                st.sent_mutes.insert(id, (false, Instant::now()));
                 log(st, "mute", &app, "unmuted: off the muted workspace");
                 exec(d, Cmd::Mute(id, false), &format!("unmuting {app}"));
             }
@@ -902,6 +916,7 @@ pub fn run() -> Result<i32> {
             picked_silent: false,
             moved: BTreeMap::new(),
             pending: BTreeMap::new(),
+            sent_mutes: BTreeMap::new(),
             bars: vec![],
             boards: vec![],
             pending_event: None,
