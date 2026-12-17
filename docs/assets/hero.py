@@ -4,7 +4,7 @@
 A 13 second loop on the suite's desk, the same Tuesday afternoon every
 Lamproom hero shows, under the real waybar. The Points lamp says the sound
 goes to the desk speakers at 42%. The headset comes on: the lamp turns to
-Arctis and the pop-up says why. A click on the lamp opens the mixer out of
+Nova and the pop-up says why. A click on the lamp opens the mixer out of
 it: the headset and the mic with their sliders, then every app playing with
 its workspace and where it plays, the agent's game on workspace 10 striped
 and held muted, and the call's mic. A click on Devices shows every output and input with the
@@ -142,12 +142,12 @@ YETI = Device("Yeti X", "Yeti X", MIC, 64, default=True)
 MONITOR_OUT = Device("Monitor", "LC49G95T (HDMI)", MONITOR, 40)
 AGENTS = Device("Agents", "Agents (muted)", SILENT, 100, silent=True)
 APPS = (
-    Stream("Discord", 70, "2", "Arctis"),
-    Stream("Slack", 60, "2", "Arctis"),
-    Stream("Bulwark", 100, "10", "Arctis", muted=True, held=True),
+    Stream("Discord", 70, "2", "Nova"),
+    Stream("Slack", 60, "2", "Nova"),
+    Stream("Bulwark", 100, "10", "Nova", muted=True, held=True),
     Stream("Discord", 100, "2", "Yeti X", capture=True),
 )
-ON = Desk((Device("Arctis", "Arctis Nova Pro Wireless", HEADSET, 42, default=True), DESK_SPEAKERS, MONITOR_OUT,
+ON = Desk((Device("Nova", "Arctis Nova Pro Wireless", HEADSET, 42, default=True), DESK_SPEAKERS, MONITOR_OUT,
            AGENTS), (YETI,), APPS)
 DEVICES = Desk(ON.outputs, ON.inputs, APPS, "Devices")
 
@@ -272,12 +272,12 @@ STILL = 4.4  # reduced motion: the mixer open on the headset
 ALT = (
     "A dark desktop under a floating waybar of frosted pills, with nothing in the media player. The Points lamp "
     "in the audio pill reads Desk 42 with a speaker glyph. The headset comes on: the lamp turns to a headset glyph "
-    "and Arctis 42, and a pop-up above the bar says Arctis, 42 percent, Arctis on. A click on the lamp opens the "
-    "Points drawer out of it, on the Mixer tab: the Arctis output and the Yeti X mic with their sliders, then the "
-    "apps: Discord and Slack on workspace 2 playing to Arctis, Bulwark on workspace 10 striped and muted, and "
-    "Discord recording from the Yeti X. A click on Devices lists every output, Arctis lit and in use, the desk "
-    "speakers, the monitor and the silent Agents sink, then the mic. A click outside closes the drawer; the "
-    "headset goes off, the pop-up says Arctis off and the lamp goes back to Desk 42."
+    "and Nova 42, and a pop-up above the bar says Nova, 42 percent, Nova on. A click on the lamp opens the Points "
+    "drawer out of it, on the Mixer tab: the Nova headset and the Yeti X mic with their sliders, then the apps: "
+    "Discord and Slack on workspace 2 playing to Nova, Bulwark on workspace 10 striped and muted, and Discord "
+    "recording from the Yeti X. A click on Devices lists every output, Nova lit and in use, the desk speakers, the "
+    "monitor and the silent Agents sink, then the mic. A click outside closes the drawer; the headset goes off, "
+    "the pop-up says Nova off and the lamp goes back to Desk 42."
 )
 
 hero = kit.Hero(T, STILL, ALT, changes={
@@ -296,8 +296,8 @@ svg: Svg = hero.svg
 hero.view(kit.View(W - 1200, H - 1200 * kit.CANVAS_H / kit.CANVAS_W, 1200))
 
 # The pop-up: bottom center, osd.margin above the screen's edge.
-on_pop = pop(HEADSET, "Arctis", 42, "Arctis on")
-off_pop = pop(SPEAKER, "Desk", 42, "Arctis off")
+on_pop = pop(HEADSET, "Nova", 42, "Nova on")
+off_pop = pop(SPEAKER, "Desk", 42, "Nova off")
 
 
 def show(d: kit.Drawn, start: float):
