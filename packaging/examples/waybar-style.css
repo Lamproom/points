@@ -1,0 +1,6 @@
+/* Points' lamp: frost while sound goes where you hear it, dim while
+   muted, amber when it goes nowhere. */
+#custom-points.quiet { color: #88c0d0; }
+#custom-points.muted { color: #616e88; }
+#custom-points.amber { color: #ebcb8b; }
+#custom-points.offline { color: #616e88; }

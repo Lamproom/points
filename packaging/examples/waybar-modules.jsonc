@@ -1,0 +1,15 @@
+// Points' lamp for ~/.config/waybar/config.jsonc. Add "custom/points" to a
+// modules list. The daemon sends a line when something changes; nothing
+// polls.
+"custom/points": {
+  "exec": "points bar",
+  "return-type": "json",
+  "restart-interval": 5,
+  "max-length": 28,
+  "on-click": "points toggle",
+  "on-click-right": "points toggle --view devices",
+  "on-click-middle": "points mute --quiet",
+  "on-scroll-up": "points vol +2 --quiet",
+  "on-scroll-down": "points vol -2 --quiet",
+  "tooltip": true
+}
