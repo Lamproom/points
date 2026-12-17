@@ -1,0 +1,3 @@
+# Check text out with LF everywhere: the board embeds its stylesheet and the
+# tests read fixtures byte for byte.
+* text=auto eol=lf
