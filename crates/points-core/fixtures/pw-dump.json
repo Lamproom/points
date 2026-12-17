@@ -1,0 +1,2649 @@
+[
+ {
+  "id": 29,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "node.name": "Dummy-Driver",
+    "object.serial": 29
+   },
+   "params": {
+    "Props": [
+     {
+      "clockId": "monotonic"
+     },
+     {
+      "clockDevice": ""
+     },
+     {
+      "clockInterface": ""
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 30,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "node.name": "Freewheel-Driver",
+    "object.serial": 30
+   },
+   "params": {
+    "Props": [
+     {
+      "clockId": "monotonic"
+     },
+     {
+      "clockDevice": ""
+     },
+     {
+      "clockInterface": ""
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 31,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "media.class": "Audio/Sink",
+    "node.description": "Agents (muted)",
+    "node.name": "agents_mute",
+    "object.serial": 31
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       1.0,
+       1.0
+      ],
+      "channelMap": [
+       "FL",
+       "FR"
+      ],
+      "softMute": false,
+      "softVolumes": [
+       1.0,
+       1.0
+      ],
+      "monitorMute": false,
+      "monitorVolumes": [
+       1.0,
+       1.0
+      ],
+      "params": [
+       "monitor.channel-volumes",
+       false,
+       "channelmix.disable",
+       false,
+       "channelmix.min-volume",
+       0.0,
+       "channelmix.max-volume",
+       10.0,
+       "channelmix.normalize",
+       false,
+       "channelmix.mix-lfe",
+       true,
+       "channelmix.upmix",
+       true,
+       "channelmix.lfe-cutoff",
+       0.0,
+       "channelmix.fc-cutoff",
+       0.0,
+       "channelmix.rear-delay",
+       0.0,
+       "channelmix.stereo-widen",
+       0.0,
+       "channelmix.hilbert-taps",
+       0,
+       "channelmix.upmix-method",
+       "none",
+       "resample.quality",
+       4,
+       "resample.disable",
+       false,
+       "dither.noise",
+       0,
+       "dither.method",
+       "none",
+       "debug.wav-path",
+       "",
+       "channelmix.lock-volumes",
+       false,
+       "audioconvert.filter-graph.disable",
+       false,
+       "audioconvert.filter-graph",
+       ""
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 33,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "WirePlumber",
+    "application.process.binary": "wireplumber",
+    "application.process.id": 772,
+    "object.serial": 33,
+    "pipewire.sec.pid": 772
+   }
+  }
+ },
+ {
+  "id": 34,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "pipewire",
+    "application.process.binary": "pipewire",
+    "application.process.id": 773,
+    "object.serial": 34,
+    "pipewire.sec.pid": 773
+   }
+  }
+ },
+ {
+  "id": 40,
+  "type": "PipeWire:Interface:Metadata",
+  "props": {
+   "metadata.name": "default"
+  },
+  "metadata": [
+   {
+    "subject": 0,
+    "key": "default.configured.audio.sink",
+    "type": "Spa:String:JSON",
+    "value": {
+     "name": "alsa_output.usb-Focusrite_Scarlett_Solo_4th_Gen_S1DJRNH66414D9-00.HiFi__Line1__sink"
+    }
+   },
+   {
+    "subject": 0,
+    "key": "default.configured.audio.source",
+    "type": "Spa:String:JSON",
+    "value": {
+     "name": "alsa_input.pci-0000_74_00.6.analog-stereo"
+    }
+   },
+   {
+    "subject": 0,
+    "key": "default.audio.sink",
+    "type": "Spa:String:JSON",
+    "value": {
+     "name": "alsa_output.usb-Focusrite_Scarlett_Solo_4th_Gen_S1DJRNH66414D9-00.HiFi__Line1__sink"
+    }
+   },
+   {
+    "subject": 0,
+    "key": "default.audio.source",
+    "type": "Spa:String:JSON",
+    "value": {
+     "name": "alsa_input.usb-Blue_Microphones_Yeti_X_2045SG003DV8_888-000313110306-00.analog-stereo"
+    }
+   },
+   {
+    "subject": 0,
+    "key": "default.video.source",
+    "type": "Spa:String:JSON",
+    "value": {
+     "name": "v4l2_input.pci-0000_0a_00.0-usb-0_2.1.1.4.4.1_1.0"
+    }
+   }
+  ]
+ },
+ {
+  "id": 42,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "pactl",
+    "application.process.binary": "pactl",
+    "application.process.id": 822,
+    "object.serial": 43,
+    "pipewire.sec.pid": 773
+   }
+  }
+ },
+ {
+  "id": 48,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "WirePlumber [client]",
+    "application.process.binary": "wireplumber",
+    "application.process.id": 772,
+    "object.serial": 49,
+    "pipewire.sec.pid": 772
+   }
+  }
+ },
+ {
+  "id": 49,
+  "type": "PipeWire:Interface:Device",
+  "info": {
+   "props": {
+    "client.id": 48,
+    "device.api": "alsa",
+    "device.icon-name": "audio-card-analog-pci",
+    "media.class": "Audio/Device",
+    "object.serial": 50
+   },
+   "params": {
+    "Route": [
+     {
+      "index": 1,
+      "direction": "Output",
+      "name": "hdmi-output-1",
+      "description": "HDMI / DisplayPort 2",
+      "priority": 5800,
+      "available": "no",
+      "info": [
+       6,
+       "port.type",
+       "hdmi",
+       "port.availability-group",
+       "Legacy 2",
+       "device.icon_name",
+       "video-display",
+       "card.profile.port",
+       "1",
+       "route.hw-mute",
+       "false",
+       "route.hw-volume",
+       "false"
+      ],
+      "profiles": [
+       2
+      ],
+      "device": 5,
+      "props": {
+       "mute": false,
+       "channelVolumes": [
+        0.063997,
+        0.063997
+       ],
+       "volumeBase": 1.0,
+       "volumeStep": 1.5e-05,
+       "channelMap": [
+        "FL",
+        "FR"
+       ],
+       "softVolumes": [
+        0.063997,
+        0.063997
+       ],
+       "latencyOffsetNsec": 0,
+       "iec958Codecs": [
+        "PCM"
+       ]
+      },
+      "devices": [
+       5
+      ],
+      "profile": 2,
+      "save": false
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 50,
+  "type": "PipeWire:Interface:Device",
+  "info": {
+   "props": {
+    "client.id": 48,
+    "device.api": "alsa",
+    "device.form-factor": "webcam",
+    "device.icon-name": "camera-web-analog-usb",
+    "media.class": "Audio/Device",
+    "object.serial": 51
+   },
+   "params": {
+    "Route": [
+     {
+      "index": 0,
+      "direction": "Input",
+      "name": "analog-input",
+      "description": "Analog Input",
+      "priority": 10000,
+      "available": "unknown",
+      "info": [
+       4,
+       "port.type",
+       "analog",
+       "card.profile.port",
+       "0",
+       "route.hw-mute",
+       "false",
+       "route.hw-volume",
+       "false"
+      ],
+      "profiles": [
+       1
+      ],
+      "device": 0,
+      "props": {
+       "mute": false,
+       "channelVolumes": [
+        1.0,
+        1.0
+       ],
+       "volumeBase": 1.0,
+       "volumeStep": 1.5e-05,
+       "channelMap": [
+        "FL",
+        "FR"
+       ],
+       "softVolumes": [
+        1.0,
+        1.0
+       ],
+       "latencyOffsetNsec": 0
+      },
+      "devices": [
+       0
+      ],
+      "profile": 1,
+      "save": false
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 51,
+  "type": "PipeWire:Interface:Device",
+  "info": {
+   "props": {
+    "client.id": 48,
+    "device.api": "alsa",
+    "device.icon-name": "audio-card-analog-pci",
+    "media.class": "Audio/Device",
+    "object.serial": 52
+   },
+   "params": {
+    "Route": []
+   }
+  }
+ },
+ {
+  "id": 52,
+  "type": "PipeWire:Interface:Device",
+  "info": {
+   "props": {
+    "client.id": 48,
+    "device.api": "alsa",
+    "device.icon-name": "audio-card-analog-pci",
+    "media.class": "Audio/Device",
+    "object.serial": 53
+   },
+   "params": {
+    "Route": []
+   }
+  }
+ },
+ {
+  "id": 53,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "logbook",
+    "application.process.binary": "logbook",
+    "application.process.id": 958,
+    "object.serial": 54,
+    "pipewire.sec.pid": 958
+   }
+  }
+ },
+ {
+  "id": 54,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "xdg-desktop-portal",
+    "application.process.binary": "xdg-desktop-portal",
+    "application.process.id": 1018,
+    "object.serial": 55,
+    "pipewire.sec.pid": 1018
+   }
+  }
+ },
+ {
+  "id": 55,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "xdg-desktop-portal-hyprland",
+    "application.process.binary": "xdg-desktop-portal-hyprland",
+    "application.process.id": 1302,
+    "object.serial": 56,
+    "pipewire.sec.pid": 1302
+   }
+  }
+ },
+ {
+  "id": 58,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "Blueman",
+    "application.process.binary": "python3.14",
+    "application.process.id": 924,
+    "object.serial": 59,
+    "pipewire.sec.pid": 773
+   }
+  }
+ },
+ {
+  "id": 59,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "client.id": 33,
+    "device.api": "alsa",
+    "media.class": "Midi/Bridge",
+    "node.name": "Midi-Bridge",
+    "object.serial": 60
+   },
+   "params": {
+    "Props": [
+     {
+      "device": "default"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 62,
+  "type": "PipeWire:Interface:Device",
+  "info": {
+   "props": {
+    "client.id": 48,
+    "device.api": "alsa",
+    "device.icon-name": "audio-card-analog-usb",
+    "media.class": "Audio/Device",
+    "object.serial": 63
+   },
+   "params": {
+    "Route": [
+     {
+      "index": 0,
+      "direction": "Input",
+      "name": "analog-input-mic",
+      "description": "Microphone",
+      "priority": 8700,
+      "available": "unknown",
+      "info": [
+       5,
+       "port.type",
+       "mic",
+       "device.icon_name",
+       "audio-input-microphone",
+       "card.profile.port",
+       "0",
+       "route.hw-mute",
+       "true",
+       "route.hw-volume",
+       "true"
+      ],
+      "profiles": [
+       7,
+       1,
+       4
+      ],
+      "device": 0,
+      "props": {
+       "mute": false,
+       "channelVolumes": [
+        0.266006,
+        0.266006
+       ],
+       "volumeBase": 0.089126,
+       "volumeStep": 1.5e-05,
+       "channelMap": [
+        "FL",
+        "FR"
+       ],
+       "softVolumes": [
+        1.058937,
+        1.058937
+       ],
+       "latencyOffsetNsec": 0
+      },
+      "devices": [
+       0
+      ],
+      "profile": 1,
+      "save": true
+     },
+     {
+      "index": 2,
+      "direction": "Output",
+      "name": "analog-output",
+      "description": "Analog Output",
+      "priority": 9900,
+      "available": "unknown",
+      "info": [
+       4,
+       "port.type",
+       "analog",
+       "card.profile.port",
+       "2",
+       "route.hw-mute",
+       "true",
+       "route.hw-volume",
+       "true"
+      ],
+      "profiles": [
+       3,
+       1,
+       2
+      ],
+      "device": 4,
+      "props": {
+       "mute": false,
+       "channelVolumes": [
+        0.063997,
+        0.063997
+       ],
+       "volumeBase": 1.0,
+       "volumeStep": 1.5e-05,
+       "channelMap": [
+        "FL",
+        "FR"
+       ],
+       "softVolumes": [
+        0.904004,
+        0.904004
+       ],
+       "latencyOffsetNsec": 0
+      },
+      "devices": [
+       4
+      ],
+      "profile": 1,
+      "save": false
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 65,
+  "type": "PipeWire:Interface:Device",
+  "info": {
+   "props": {
+    "client.id": 48,
+    "device.api": "alsa",
+    "device.icon-name": "audio-card-analog-usb",
+    "media.class": "Audio/Device",
+    "object.serial": 66
+   },
+   "params": {
+    "Route": [
+     {
+      "index": 0,
+      "direction": "Output",
+      "name": "[Out] Line1",
+      "description": "Headphones / Line 1-2",
+      "priority": 200,
+      "available": "unknown",
+      "info": [
+       5,
+       "port.type",
+       "line",
+       "device.icon_name",
+       "audio-speakers",
+       "card.profile.port",
+       "0",
+       "route.hw-mute",
+       "false",
+       "route.hw-volume",
+       "false"
+      ],
+      "profiles": [
+       3,
+       2,
+       1
+      ],
+      "device": 2,
+      "props": {
+       "mute": false,
+       "channelVolumes": [
+        0.125,
+        0.125
+       ],
+       "volumeBase": 1.0,
+       "volumeStep": 1.5e-05,
+       "channelMap": [
+        "FL",
+        "FR"
+       ],
+       "softVolumes": [
+        0.125,
+        0.125
+       ],
+       "latencyOffsetNsec": 0
+      },
+      "devices": [
+       2
+      ],
+      "profile": 1,
+      "save": false
+     },
+     {
+      "index": 2,
+      "direction": "Input",
+      "name": "[In] Mic2",
+      "description": "Input 2 Mic",
+      "priority": 400,
+      "available": "unknown",
+      "info": [
+       5,
+       "port.type",
+       "mic",
+       "device.icon_name",
+       "audio-input-microphone",
+       "card.profile.port",
+       "2",
+       "route.hw-mute",
+       "false",
+       "route.hw-volume",
+       "false"
+      ],
+      "profiles": [
+       3,
+       2,
+       1
+      ],
+      "device": 4,
+      "props": {
+       "mute": false,
+       "channelVolumes": [
+        1.0
+       ],
+       "volumeBase": 1.0,
+       "volumeStep": 1.5e-05,
+       "channelMap": [
+        "MONO"
+       ],
+       "softVolumes": [
+        1.0
+       ],
+       "latencyOffsetNsec": 0
+      },
+      "devices": [
+       4
+      ],
+      "profile": 1,
+      "save": false
+     },
+     {
+      "index": 3,
+      "direction": "Input",
+      "name": "[In] Mic1",
+      "description": "Input 1 Inst/Line",
+      "priority": 500,
+      "available": "unknown",
+      "info": [
+       5,
+       "port.type",
+       "mic",
+       "device.icon_name",
+       "audio-input-microphone",
+       "card.profile.port",
+       "3",
+       "route.hw-mute",
+       "false",
+       "route.hw-volume",
+       "false"
+      ],
+      "profiles": [
+       3,
+       2,
+       1
+      ],
+      "device": 5,
+      "props": {
+       "mute": false,
+       "channelVolumes": [
+        1.0
+       ],
+       "volumeBase": 1.0,
+       "volumeStep": 1.5e-05,
+       "channelMap": [
+        "MONO"
+       ],
+       "softVolumes": [
+        1.0
+       ],
+       "latencyOffsetNsec": 0
+      },
+      "devices": [
+       5
+      ],
+      "profile": 1,
+      "save": false
+     },
+     {
+      "index": 5,
+      "direction": "Input",
+      "name": "[In] Line2",
+      "description": "Monitor Input 3+4 (stereo)",
+      "priority": 300,
+      "available": "unknown",
+      "info": [
+       5,
+       "port.type",
+       "line",
+       "device.icon_name",
+       "audio-input-microphone",
+       "card.profile.port",
+       "5",
+       "route.hw-mute",
+       "false",
+       "route.hw-volume",
+       "false"
+      ],
+      "profiles": [
+       1
+      ],
+      "device": 7,
+      "props": {
+       "mute": false,
+       "channelVolumes": [
+        1.0,
+        1.0
+       ],
+       "volumeBase": 1.0,
+       "volumeStep": 1.5e-05,
+       "channelMap": [
+        "FL",
+        "FR"
+       ],
+       "softVolumes": [
+        1.0,
+        1.0
+       ],
+       "latencyOffsetNsec": 0
+      },
+      "devices": [
+       7
+      ],
+      "profile": 1,
+      "save": false
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 66,
+  "type": "PipeWire:Interface:Device",
+  "info": {
+   "props": {
+    "client.id": 48,
+    "device.api": "alsa",
+    "device.form-factor": "headset",
+    "device.icon-name": "audio-headset-analog-usb",
+    "media.class": "Audio/Device",
+    "object.serial": 67
+   },
+   "params": {
+    "Route": [
+     {
+      "index": 0,
+      "direction": "Input",
+      "name": "analog-input-mic",
+      "description": "Microphone",
+      "priority": 8700,
+      "available": "unknown",
+      "info": [
+       5,
+       "port.type",
+       "mic",
+       "device.icon_name",
+       "audio-input-microphone",
+       "card.profile.port",
+       "0",
+       "route.hw-mute",
+       "true",
+       "route.hw-volume",
+       "true"
+      ],
+      "profiles": [
+       8,
+       1,
+       3,
+       5
+      ],
+      "device": 2,
+      "props": {
+       "mute": false,
+       "channelVolumes": [
+        1.0
+       ],
+       "volumeBase": 1.0,
+       "volumeStep": 1.5e-05,
+       "channelMap": [
+        "MONO"
+       ],
+       "softVolumes": [
+        1.0
+       ],
+       "latencyOffsetNsec": 0
+      },
+      "devices": [
+       2
+      ],
+      "profile": 1,
+      "save": false
+     },
+     {
+      "index": 1,
+      "direction": "Output",
+      "name": "analog-output",
+      "description": "Analog Output",
+      "priority": 9900,
+      "available": "unknown",
+      "info": [
+       4,
+       "port.type",
+       "analog",
+       "card.profile.port",
+       "1",
+       "route.hw-mute",
+       "true",
+       "route.hw-volume",
+       "false"
+      ],
+      "profiles": [
+       2,
+       1
+      ],
+      "device": 3,
+      "props": {
+       "mute": true,
+       "channelVolumes": [
+        0.063997,
+        0.063997
+       ],
+       "volumeBase": 1.0,
+       "volumeStep": 1.5e-05,
+       "channelMap": [
+        "FL",
+        "FR"
+       ],
+       "softVolumes": [
+        0.063997,
+        0.063997
+       ],
+       "latencyOffsetNsec": 0
+      },
+      "devices": [
+       3
+      ],
+      "profile": 1,
+      "save": false
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 64,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "client.id": 48,
+    "device.api": "bluez5",
+    "media.class": "Midi/Bridge",
+    "node.description": "BLE MIDI 1",
+    "node.name": "bluez_midi.server",
+    "object.serial": 70
+   },
+   "params": {
+    "Props": [
+     {
+      "latencyOffsetNsec": 0,
+      "deviceName": "BLE MIDI 1"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 69,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "card.profile.device": 0,
+    "client.id": 33,
+    "device.api": "alsa",
+    "device.form-factor": "webcam",
+    "device.icon-name": "audio-card-analog",
+    "device.id": 50,
+    "media.class": "Audio/Source",
+    "node.description": "Cam Link 4K Analog Stereo",
+    "node.name": "alsa_input.usb-Elgato_Cam_Link_4K_00055A3A6D000-03.analog-stereo",
+    "node.nick": "Cam Link 4K",
+    "object.serial": 74
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       1.0,
+       1.0
+      ],
+      "channelMap": [
+       "FL",
+       "FR"
+      ],
+      "softMute": false,
+      "softVolumes": [
+       1.0,
+       1.0
+      ],
+      "monitorMute": false,
+      "monitorVolumes": [
+       1.0,
+       1.0
+      ],
+      "params": [
+       "monitor.channel-volumes",
+       false,
+       "channelmix.disable",
+       false,
+       "channelmix.min-volume",
+       0.0,
+       "channelmix.max-volume",
+       10.0,
+       "channelmix.normalize",
+       false,
+       "channelmix.mix-lfe",
+       true,
+       "channelmix.upmix",
+       true,
+       "channelmix.lfe-cutoff",
+       0.0,
+       "channelmix.fc-cutoff",
+       0.0,
+       "channelmix.rear-delay",
+       0.0,
+       "channelmix.stereo-widen",
+       0.0,
+       "channelmix.hilbert-taps",
+       0,
+       "channelmix.upmix-method",
+       "none",
+       "resample.quality",
+       4,
+       "resample.disable",
+       false,
+       "dither.noise",
+       0,
+       "dither.method",
+       "none",
+       "debug.wav-path",
+       "",
+       "channelmix.lock-volumes",
+       false,
+       "audioconvert.filter-graph.disable",
+       false,
+       "audioconvert.filter-graph",
+       ""
+      ]
+     },
+     {
+      "device": "front:3",
+      "deviceName": "",
+      "cardName": "",
+      "latencyOffsetNsec": 0,
+      "params": [
+       "audio.channels",
+       2,
+       "audio.rate",
+       0,
+       "audio.format",
+       "UNKNOWN",
+       "audio.position",
+       "[ FL, FR ]",
+       "audio.allowed-rates",
+       "[ ]",
+       "api.alsa.period-size",
+       0,
+       "api.alsa.period-num",
+       0,
+       "api.alsa.headroom",
+       0,
+       "api.alsa.start-delay",
+       0,
+       "api.alsa.disable-mmap",
+       false,
+       "api.alsa.disable-batch",
+       false,
+       "api.alsa.disable-tsched",
+       false,
+       "api.alsa.use-chmap",
+       false,
+       "api.alsa.multi-rate",
+       true,
+       "api.alsa.htimestamp",
+       false,
+       "api.alsa.htimestamp.max-errors",
+       64,
+       "latency.internal.rate",
+       0,
+       "latency.internal.ns",
+       0,
+       "clock.name",
+       "api.alsa.c-3"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 70,
+  "type": "PipeWire:Interface:Device",
+  "info": {
+   "props": {
+    "client.id": 48,
+    "device.api": "v4l2",
+    "media.class": "Video/Device",
+    "object.serial": 75
+   }
+  }
+ },
+ {
+  "id": 71,
+  "type": "PipeWire:Interface:Device",
+  "info": {
+   "props": {
+    "client.id": 48,
+    "device.api": "v4l2",
+    "media.class": "Video/Device",
+    "object.serial": 76
+   }
+  }
+ },
+ {
+  "id": 72,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "card.profile.device": 4,
+    "client.id": 33,
+    "device.api": "alsa",
+    "device.icon-name": "audio-card-analog",
+    "device.id": 62,
+    "media.class": "Audio/Sink",
+    "node.description": "Yeti X Analog Stereo",
+    "node.name": "alsa_output.usb-Blue_Microphones_Yeti_X_2045SG003DV8_888-000313110306-00.analog-stereo",
+    "node.nick": "Yeti X",
+    "object.serial": 77
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       0.063997,
+       0.063997
+      ],
+      "channelMap": [
+       "FL",
+       "FR"
+      ],
+      "softMute": false,
+      "softVolumes": [
+       0.904004,
+       0.904004
+      ],
+      "monitorMute": false,
+      "monitorVolumes": [
+       1.0,
+       1.0
+      ],
+      "params": [
+       "monitor.channel-volumes",
+       false,
+       "channelmix.disable",
+       false,
+       "channelmix.min-volume",
+       0.0,
+       "channelmix.max-volume",
+       10.0,
+       "channelmix.normalize",
+       false,
+       "channelmix.mix-lfe",
+       true,
+       "channelmix.upmix",
+       true,
+       "channelmix.lfe-cutoff",
+       0.0,
+       "channelmix.fc-cutoff",
+       0.0,
+       "channelmix.rear-delay",
+       0.0,
+       "channelmix.stereo-widen",
+       0.0,
+       "channelmix.hilbert-taps",
+       0,
+       "channelmix.upmix-method",
+       "none",
+       "resample.quality",
+       4,
+       "resample.disable",
+       false,
+       "dither.noise",
+       0,
+       "dither.method",
+       "none",
+       "debug.wav-path",
+       "",
+       "channelmix.lock-volumes",
+       false,
+       "audioconvert.filter-graph.disable",
+       false,
+       "audioconvert.filter-graph",
+       ""
+      ]
+     },
+     {
+      "device": "front:4",
+      "deviceName": "",
+      "cardName": "",
+      "latencyOffsetNsec": 0,
+      "params": [
+       "audio.channels",
+       2,
+       "audio.rate",
+       0,
+       "audio.format",
+       "UNKNOWN",
+       "audio.position",
+       "[ FL, FR ]",
+       "audio.allowed-rates",
+       "[ ]",
+       "api.alsa.period-size",
+       0,
+       "api.alsa.period-num",
+       0,
+       "api.alsa.headroom",
+       0,
+       "api.alsa.start-delay",
+       0,
+       "api.alsa.disable-mmap",
+       false,
+       "api.alsa.disable-batch",
+       false,
+       "api.alsa.disable-tsched",
+       false,
+       "api.alsa.use-chmap",
+       false,
+       "api.alsa.multi-rate",
+       true,
+       "api.alsa.htimestamp",
+       false,
+       "api.alsa.htimestamp.max-errors",
+       64,
+       "latency.internal.rate",
+       0,
+       "latency.internal.ns",
+       0,
+       "clock.name",
+       "api.alsa.p-4"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 73,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "idle",
+   "props": {
+    "card.profile.device": 0,
+    "client.id": 33,
+    "device.api": "alsa",
+    "device.icon-name": "audio-card-analog",
+    "device.id": 62,
+    "media.class": "Audio/Source",
+    "node.description": "Yeti X Analog Stereo",
+    "node.name": "alsa_input.usb-Blue_Microphones_Yeti_X_2045SG003DV8_888-000313110306-00.analog-stereo",
+    "node.nick": "Yeti X",
+    "object.serial": 78
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       0.266006,
+       0.266006
+      ],
+      "channelMap": [
+       "FL",
+       "FR"
+      ],
+      "softMute": false,
+      "softVolumes": [
+       1.058937,
+       1.058937
+      ],
+      "monitorMute": false,
+      "monitorVolumes": [
+       1.0,
+       1.0
+      ],
+      "params": [
+       "monitor.channel-volumes",
+       false,
+       "channelmix.disable",
+       false,
+       "channelmix.min-volume",
+       0.0,
+       "channelmix.max-volume",
+       10.0,
+       "channelmix.normalize",
+       false,
+       "channelmix.mix-lfe",
+       true,
+       "channelmix.upmix",
+       true,
+       "channelmix.lfe-cutoff",
+       0.0,
+       "channelmix.fc-cutoff",
+       0.0,
+       "channelmix.rear-delay",
+       0.0,
+       "channelmix.stereo-widen",
+       0.0,
+       "channelmix.hilbert-taps",
+       0,
+       "channelmix.upmix-method",
+       "none",
+       "resample.quality",
+       4,
+       "resample.disable",
+       false,
+       "dither.noise",
+       0,
+       "dither.method",
+       "none",
+       "debug.wav-path",
+       "",
+       "channelmix.lock-volumes",
+       false,
+       "audioconvert.filter-graph.disable",
+       false,
+       "audioconvert.filter-graph",
+       ""
+      ]
+     },
+     {
+      "device": "front:4",
+      "deviceName": "",
+      "cardName": "",
+      "latencyOffsetNsec": 0,
+      "params": [
+       "audio.channels",
+       2,
+       "audio.rate",
+       0,
+       "audio.format",
+       "UNKNOWN",
+       "audio.position",
+       "[ FL, FR ]",
+       "audio.allowed-rates",
+       "[ ]",
+       "api.alsa.period-size",
+       0,
+       "api.alsa.period-num",
+       0,
+       "api.alsa.headroom",
+       0,
+       "api.alsa.start-delay",
+       0,
+       "api.alsa.disable-mmap",
+       false,
+       "api.alsa.disable-batch",
+       false,
+       "api.alsa.disable-tsched",
+       false,
+       "api.alsa.use-chmap",
+       false,
+       "api.alsa.multi-rate",
+       true,
+       "api.alsa.htimestamp",
+       false,
+       "api.alsa.htimestamp.max-errors",
+       64,
+       "latency.internal.rate",
+       0,
+       "latency.internal.ns",
+       0,
+       "clock.name",
+       "api.alsa.c-4"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 74,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "WirePlumber [client]",
+    "application.process.binary": "wireplumber",
+    "application.process.id": 772,
+    "object.serial": 79,
+    "pipewire.sec.pid": 772
+   }
+  }
+ },
+ {
+  "id": 75,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "card.profile.device": 7,
+    "client.id": 74,
+    "device.icon-name": "audio-card-analog",
+    "device.id": 65,
+    "media.class": "Audio/Source",
+    "node.description": "Scarlett Solo 4th Gen Monitor Input 3+4 (stereo)",
+    "node.name": "alsa_input.usb-Focusrite_Scarlett_Solo_4th_Gen_S1DJRNH66414D9-00.HiFi__Line2__source",
+    "node.nick": "Monitor Input 3+4 (stereo)",
+    "object.serial": 80
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       1.0,
+       1.0
+      ],
+      "channelMap": [
+       "FL",
+       "FR"
+      ],
+      "softMute": false,
+      "softVolumes": [
+       1.0,
+       1.0
+      ],
+      "monitorMute": false,
+      "monitorVolumes": [
+       1.0,
+       1.0
+      ],
+      "params": [
+       "monitor.channel-volumes",
+       false,
+       "channelmix.disable",
+       false,
+       "channelmix.min-volume",
+       0.0,
+       "channelmix.max-volume",
+       10.0,
+       "channelmix.normalize",
+       false,
+       "channelmix.mix-lfe",
+       true,
+       "channelmix.upmix",
+       true,
+       "channelmix.lfe-cutoff",
+       0.0,
+       "channelmix.fc-cutoff",
+       0.0,
+       "channelmix.rear-delay",
+       0.0,
+       "channelmix.stereo-widen",
+       0.0,
+       "channelmix.hilbert-taps",
+       0,
+       "channelmix.upmix-method",
+       "none",
+       "resample.quality",
+       4,
+       "resample.disable",
+       true,
+       "dither.noise",
+       0,
+       "dither.method",
+       "none",
+       "debug.wav-path",
+       "",
+       "channelmix.lock-volumes",
+       false,
+       "audioconvert.filter-graph.disable",
+       false,
+       "audioconvert.filter-graph",
+       ""
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 76,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "client.id": 74,
+    "media.class": "Stream/Input/Audio/Internal",
+    "node.description": "Split Scarlett Solo 4th Gen Monitor Input 3+4 (stereo)",
+    "node.name": "alsa_input.usb-Focusrite_Scarlett_Solo_4th_Gen_S1DJRNH66414D9-00.HiFi__Line2__source.split",
+    "object.serial": 81
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       1.0,
+       1.0
+      ],
+      "channelMap": [
+       "AUX2",
+       "AUX3"
+      ],
+      "softMute": false,
+      "softVolumes": [
+       1.0,
+       1.0
+      ],
+      "monitorMute": false,
+      "monitorVolumes": [
+       1.0,
+       1.0
+      ],
+      "params": [
+       "monitor.channel-volumes",
+       false,
+       "channelmix.disable",
+       false,
+       "channelmix.min-volume",
+       0.0,
+       "channelmix.max-volume",
+       10.0,
+       "channelmix.normalize",
+       false,
+       "channelmix.mix-lfe",
+       true,
+       "channelmix.upmix",
+       true,
+       "channelmix.lfe-cutoff",
+       0.0,
+       "channelmix.fc-cutoff",
+       0.0,
+       "channelmix.rear-delay",
+       0.0,
+       "channelmix.stereo-widen",
+       0.0,
+       "channelmix.hilbert-taps",
+       0,
+       "channelmix.upmix-method",
+       "none",
+       "resample.quality",
+       4,
+       "resample.disable",
+       true,
+       "dither.noise",
+       0,
+       "dither.method",
+       "none",
+       "debug.wav-path",
+       "",
+       "channelmix.lock-volumes",
+       false,
+       "audioconvert.filter-graph.disable",
+       false,
+       "audioconvert.filter-graph",
+       ""
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 77,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "WirePlumber [client]",
+    "application.process.binary": "wireplumber",
+    "application.process.id": 772,
+    "object.serial": 82,
+    "pipewire.sec.pid": 772
+   }
+  }
+ },
+ {
+  "id": 78,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "card.profile.device": 4,
+    "client.id": 77,
+    "device.api": "alsa",
+    "device.icon-name": "audio-card-analog",
+    "device.id": 65,
+    "media.class": "Audio/Source",
+    "node.description": "Scarlett Solo 4th Gen Input 2 Mic",
+    "node.name": "alsa_input.usb-Focusrite_Scarlett_Solo_4th_Gen_S1DJRNH66414D9-00.HiFi__Mic2__source",
+    "node.nick": "Scarlett Solo 4th Gen",
+    "object.serial": 83
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       1.0
+      ],
+      "channelMap": [
+       "MONO"
+      ],
+      "softMute": false,
+      "softVolumes": [
+       1.0
+      ],
+      "monitorMute": false,
+      "monitorVolumes": [
+       1.0
+      ],
+      "params": [
+       "monitor.channel-volumes",
+       false,
+       "channelmix.disable",
+       false,
+       "channelmix.min-volume",
+       0.0,
+       "channelmix.max-volume",
+       10.0,
+       "channelmix.normalize",
+       false,
+       "channelmix.mix-lfe",
+       true,
+       "channelmix.upmix",
+       true,
+       "channelmix.lfe-cutoff",
+       0.0,
+       "channelmix.fc-cutoff",
+       0.0,
+       "channelmix.rear-delay",
+       0.0,
+       "channelmix.stereo-widen",
+       0.0,
+       "channelmix.hilbert-taps",
+       0,
+       "channelmix.upmix-method",
+       "none",
+       "resample.quality",
+       4,
+       "resample.disable",
+       true,
+       "dither.noise",
+       0,
+       "dither.method",
+       "none",
+       "debug.wav-path",
+       "",
+       "channelmix.lock-volumes",
+       false,
+       "audioconvert.filter-graph.disable",
+       false,
+       "audioconvert.filter-graph",
+       ""
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 79,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "client.id": 77,
+    "media.class": "Stream/Input/Audio/Internal",
+    "node.description": "Split Scarlett Solo 4th Gen Input 2 Mic",
+    "node.name": "alsa_input.usb-Focusrite_Scarlett_Solo_4th_Gen_S1DJRNH66414D9-00.HiFi__Mic2__source.split",
+    "object.serial": 84
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       1.0
+      ],
+      "channelMap": [
+       "AUX1"
+      ],
+      "softMute": false,
+      "softVolumes": [
+       1.0
+      ],
+      "monitorMute": false,
+      "monitorVolumes": [
+       1.0
+      ],
+      "params": [
+       "monitor.channel-volumes",
+       false,
+       "channelmix.disable",
+       false,
+       "channelmix.min-volume",
+       0.0,
+       "channelmix.max-volume",
+       10.0,
+       "channelmix.normalize",
+       false,
+       "channelmix.mix-lfe",
+       true,
+       "channelmix.upmix",
+       true,
+       "channelmix.lfe-cutoff",
+       0.0,
+       "channelmix.fc-cutoff",
+       0.0,
+       "channelmix.rear-delay",
+       0.0,
+       "channelmix.stereo-widen",
+       0.0,
+       "channelmix.hilbert-taps",
+       0,
+       "channelmix.upmix-method",
+       "none",
+       "resample.quality",
+       4,
+       "resample.disable",
+       true,
+       "dither.noise",
+       0,
+       "dither.method",
+       "none",
+       "debug.wav-path",
+       "",
+       "channelmix.lock-volumes",
+       false,
+       "audioconvert.filter-graph.disable",
+       false,
+       "audioconvert.filter-graph",
+       ""
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 80,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "WirePlumber [client]",
+    "application.process.binary": "wireplumber",
+    "application.process.id": 772,
+    "object.serial": 85,
+    "pipewire.sec.pid": 772
+   }
+  }
+ },
+ {
+  "id": 81,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "card.profile.device": 5,
+    "client.id": 80,
+    "device.api": "alsa",
+    "device.icon-name": "audio-card-analog",
+    "device.id": 65,
+    "media.class": "Audio/Source",
+    "node.description": "Scarlett Solo 4th Gen Input 1 Inst/Line",
+    "node.name": "alsa_input.usb-Focusrite_Scarlett_Solo_4th_Gen_S1DJRNH66414D9-00.HiFi__Mic1__source",
+    "node.nick": "Scarlett Solo 4th Gen",
+    "object.serial": 86
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       1.0
+      ],
+      "channelMap": [
+       "MONO"
+      ],
+      "softMute": false,
+      "softVolumes": [
+       1.0
+      ],
+      "monitorMute": false,
+      "monitorVolumes": [
+       1.0
+      ],
+      "params": [
+       "monitor.channel-volumes",
+       false,
+       "channelmix.disable",
+       false,
+       "channelmix.min-volume",
+       0.0,
+       "channelmix.max-volume",
+       10.0,
+       "channelmix.normalize",
+       false,
+       "channelmix.mix-lfe",
+       true,
+       "channelmix.upmix",
+       true,
+       "channelmix.lfe-cutoff",
+       0.0,
+       "channelmix.fc-cutoff",
+       0.0,
+       "channelmix.rear-delay",
+       0.0,
+       "channelmix.stereo-widen",
+       0.0,
+       "channelmix.hilbert-taps",
+       0,
+       "channelmix.upmix-method",
+       "none",
+       "resample.quality",
+       4,
+       "resample.disable",
+       true,
+       "dither.noise",
+       0,
+       "dither.method",
+       "none",
+       "debug.wav-path",
+       "",
+       "channelmix.lock-volumes",
+       false,
+       "audioconvert.filter-graph.disable",
+       false,
+       "audioconvert.filter-graph",
+       ""
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 82,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "client.id": 80,
+    "media.class": "Stream/Input/Audio/Internal",
+    "node.description": "Split Scarlett Solo 4th Gen Input 1 Inst/Line",
+    "node.name": "alsa_input.usb-Focusrite_Scarlett_Solo_4th_Gen_S1DJRNH66414D9-00.HiFi__Mic1__source.split",
+    "object.serial": 87
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       1.0
+      ],
+      "channelMap": [
+       "AUX0"
+      ],
+      "softMute": false,
+      "softVolumes": [
+       1.0
+      ],
+      "monitorMute": false,
+      "monitorVolumes": [
+       1.0
+      ],
+      "params": [
+       "monitor.channel-volumes",
+       false,
+       "channelmix.disable",
+       false,
+       "channelmix.min-volume",
+       0.0,
+       "channelmix.max-volume",
+       10.0,
+       "channelmix.normalize",
+       false,
+       "channelmix.mix-lfe",
+       true,
+       "channelmix.upmix",
+       true,
+       "channelmix.lfe-cutoff",
+       0.0,
+       "channelmix.fc-cutoff",
+       0.0,
+       "channelmix.rear-delay",
+       0.0,
+       "channelmix.stereo-widen",
+       0.0,
+       "channelmix.hilbert-taps",
+       0,
+       "channelmix.upmix-method",
+       "none",
+       "resample.quality",
+       4,
+       "resample.disable",
+       true,
+       "dither.noise",
+       0,
+       "dither.method",
+       "none",
+       "debug.wav-path",
+       "",
+       "channelmix.lock-volumes",
+       false,
+       "audioconvert.filter-graph.disable",
+       false,
+       "audioconvert.filter-graph",
+       ""
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 83,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "idle",
+   "props": {
+    "card.profile.device": 2,
+    "client.id": 33,
+    "device.api": "alsa",
+    "device.icon-name": "audio-card-analog",
+    "device.id": 65,
+    "media.class": "Audio/Sink",
+    "node.description": "Scarlett Solo 4th Gen Headphones / Line 1-2",
+    "node.name": "alsa_output.usb-Focusrite_Scarlett_Solo_4th_Gen_S1DJRNH66414D9-00.HiFi__Line1__sink",
+    "node.nick": "Scarlett Solo 4th Gen",
+    "object.serial": 88
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       0.125,
+       0.125
+      ],
+      "channelMap": [
+       "FL",
+       "FR"
+      ],
+      "softMute": false,
+      "softVolumes": [
+       0.125,
+       0.125
+      ],
+      "monitorMute": false,
+      "monitorVolumes": [
+       1.0,
+       1.0
+      ],
+      "params": [
+       "monitor.channel-volumes",
+       false,
+       "channelmix.disable",
+       false,
+       "channelmix.min-volume",
+       0.0,
+       "channelmix.max-volume",
+       10.0,
+       "channelmix.normalize",
+       false,
+       "channelmix.mix-lfe",
+       true,
+       "channelmix.upmix",
+       true,
+       "channelmix.lfe-cutoff",
+       0.0,
+       "channelmix.fc-cutoff",
+       0.0,
+       "channelmix.rear-delay",
+       0.0,
+       "channelmix.stereo-widen",
+       0.0,
+       "channelmix.hilbert-taps",
+       0,
+       "channelmix.upmix-method",
+       "none",
+       "resample.quality",
+       4,
+       "resample.disable",
+       false,
+       "dither.noise",
+       0,
+       "dither.method",
+       "none",
+       "debug.wav-path",
+       "",
+       "channelmix.lock-volumes",
+       false,
+       "audioconvert.filter-graph.disable",
+       false,
+       "audioconvert.filter-graph",
+       ""
+      ]
+     },
+     {
+      "device": "hw:Gen",
+      "deviceName": "",
+      "cardName": "",
+      "latencyOffsetNsec": 0,
+      "params": [
+       "audio.channels",
+       2,
+       "audio.rate",
+       0,
+       "audio.format",
+       "UNKNOWN",
+       "audio.position",
+       "[ FL, FR ]",
+       "audio.allowed-rates",
+       "[ ]",
+       "api.alsa.period-size",
+       0,
+       "api.alsa.period-num",
+       0,
+       "api.alsa.headroom",
+       0,
+       "api.alsa.start-delay",
+       0,
+       "api.alsa.disable-mmap",
+       false,
+       "api.alsa.disable-batch",
+       false,
+       "api.alsa.disable-tsched",
+       false,
+       "api.alsa.use-chmap",
+       true,
+       "api.alsa.multi-rate",
+       true,
+       "api.alsa.htimestamp",
+       false,
+       "api.alsa.htimestamp.max-errors",
+       64,
+       "latency.internal.rate",
+       0,
+       "latency.internal.ns",
+       0,
+       "clock.name",
+       "api.alsa.p-5"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 84,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "client.id": 33,
+    "device.api": "alsa",
+    "device.icon-name": "audio-card-analog",
+    "device.id": 65,
+    "media.class": "Audio/Source/Internal",
+    "node.description": "Scarlett Solo 4th Gen 0",
+    "node.name": "alsa_input.hw_Gen_0",
+    "node.nick": "Monitor Input 3+4 (stereo)",
+    "object.serial": 89
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       1.0,
+       1.0,
+       1.0,
+       1.0
+      ],
+      "channelMap": [
+       "AUX0",
+       "AUX1",
+       "AUX2",
+       "AUX3"
+      ],
+      "softMute": false,
+      "softVolumes": [
+       1.0,
+       1.0,
+       1.0,
+       1.0
+      ],
+      "monitorMute": false,
+      "monitorVolumes": [
+       1.0,
+       1.0,
+       1.0,
+       1.0
+      ],
+      "params": [
+       "monitor.channel-volumes",
+       false,
+       "channelmix.disable",
+       false,
+       "channelmix.min-volume",
+       0.0,
+       "channelmix.max-volume",
+       10.0,
+       "channelmix.normalize",
+       false,
+       "channelmix.mix-lfe",
+       true,
+       "channelmix.upmix",
+       true,
+       "channelmix.lfe-cutoff",
+       0.0,
+       "channelmix.fc-cutoff",
+       0.0,
+       "channelmix.rear-delay",
+       0.0,
+       "channelmix.stereo-widen",
+       0.0,
+       "channelmix.hilbert-taps",
+       0,
+       "channelmix.upmix-method",
+       "none",
+       "resample.quality",
+       4,
+       "resample.disable",
+       false,
+       "dither.noise",
+       0,
+       "dither.method",
+       "none",
+       "debug.wav-path",
+       "",
+       "channelmix.lock-volumes",
+       false,
+       "audioconvert.filter-graph.disable",
+       false,
+       "audioconvert.filter-graph",
+       ""
+      ]
+     },
+     {
+      "device": "hw:Gen,0",
+      "deviceName": "",
+      "cardName": "",
+      "latencyOffsetNsec": 0,
+      "params": [
+       "audio.channels",
+       4,
+       "audio.rate",
+       0,
+       "audio.format",
+       "UNKNOWN",
+       "audio.position",
+       "[ AUX0, AUX1, AUX2, AUX3 ]",
+       "audio.allowed-rates",
+       "[ ]",
+       "api.alsa.period-size",
+       0,
+       "api.alsa.period-num",
+       0,
+       "api.alsa.headroom",
+       0,
+       "api.alsa.start-delay",
+       0,
+       "api.alsa.disable-mmap",
+       false,
+       "api.alsa.disable-batch",
+       false,
+       "api.alsa.disable-tsched",
+       false,
+       "api.alsa.use-chmap",
+       false,
+       "api.alsa.multi-rate",
+       true,
+       "api.alsa.htimestamp",
+       false,
+       "api.alsa.htimestamp.max-errors",
+       64,
+       "latency.internal.rate",
+       0,
+       "latency.internal.ns",
+       0,
+       "clock.name",
+       "api.alsa.c-5"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 85,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "card.profile.device": 3,
+    "client.id": 33,
+    "device.api": "alsa",
+    "device.form-factor": "headset",
+    "device.icon-name": "audio-card-analog",
+    "device.id": 66,
+    "media.class": "Audio/Sink",
+    "node.description": "Arctis Nova Pro Wireless Analog Stereo",
+    "node.name": "alsa_output.usb-SteelSeries_Arctis_Nova_Pro_Wireless-00.analog-stereo",
+    "node.nick": "Arctis Nova Pro Wireless",
+    "object.serial": 90
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       0.063997,
+       0.063997
+      ],
+      "channelMap": [
+       "FL",
+       "FR"
+      ],
+      "softMute": false,
+      "softVolumes": [
+       0.063997,
+       0.063997
+      ],
+      "monitorMute": false,
+      "monitorVolumes": [
+       1.0,
+       1.0
+      ],
+      "params": [
+       "monitor.channel-volumes",
+       false,
+       "channelmix.disable",
+       false,
+       "channelmix.min-volume",
+       0.0,
+       "channelmix.max-volume",
+       10.0,
+       "channelmix.normalize",
+       false,
+       "channelmix.mix-lfe",
+       true,
+       "channelmix.upmix",
+       true,
+       "channelmix.lfe-cutoff",
+       0.0,
+       "channelmix.fc-cutoff",
+       0.0,
+       "channelmix.rear-delay",
+       0.0,
+       "channelmix.stereo-widen",
+       0.0,
+       "channelmix.hilbert-taps",
+       0,
+       "channelmix.upmix-method",
+       "none",
+       "resample.quality",
+       4,
+       "resample.disable",
+       false,
+       "dither.noise",
+       0,
+       "dither.method",
+       "none",
+       "debug.wav-path",
+       "",
+       "channelmix.lock-volumes",
+       false,
+       "audioconvert.filter-graph.disable",
+       false,
+       "audioconvert.filter-graph",
+       ""
+      ]
+     },
+     {
+      "device": "front:6",
+      "deviceName": "",
+      "cardName": "",
+      "latencyOffsetNsec": 0,
+      "params": [
+       "audio.channels",
+       2,
+       "audio.rate",
+       0,
+       "audio.format",
+       "UNKNOWN",
+       "audio.position",
+       "[ FL, FR ]",
+       "audio.allowed-rates",
+       "[ ]",
+       "api.alsa.period-size",
+       0,
+       "api.alsa.period-num",
+       0,
+       "api.alsa.headroom",
+       0,
+       "api.alsa.start-delay",
+       0,
+       "api.alsa.disable-mmap",
+       false,
+       "api.alsa.disable-batch",
+       false,
+       "api.alsa.disable-tsched",
+       false,
+       "api.alsa.use-chmap",
+       false,
+       "api.alsa.multi-rate",
+       true,
+       "api.alsa.htimestamp",
+       false,
+       "api.alsa.htimestamp.max-errors",
+       64,
+       "latency.internal.rate",
+       0,
+       "latency.internal.ns",
+       0,
+       "clock.name",
+       "api.alsa.p-6"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 86,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "card.profile.device": 2,
+    "client.id": 33,
+    "device.api": "alsa",
+    "device.form-factor": "headset",
+    "device.icon-name": "audio-card-analog",
+    "device.id": 66,
+    "media.class": "Audio/Source",
+    "node.description": "Arctis Nova Pro Wireless Mono",
+    "node.name": "alsa_input.usb-SteelSeries_Arctis_Nova_Pro_Wireless-00.mono-fallback",
+    "node.nick": "Arctis Nova Pro Wireless",
+    "object.serial": 91
+   },
+   "params": {
+    "Props": [
+     {
+      "volume": 1.0,
+      "mute": false,
+      "channelVolumes": [
+       1.0
+      ],
+      "channelMap": [
+       "MONO"
+      ],
+      "softMute": false,
+      "softVolumes": [
+       1.0
+      ],
+      "monitorMute": false,
+      "monitorVolumes": [
+       1.0
+      ],
+      "params": [
+       "monitor.channel-volumes",
+       false,
+       "channelmix.disable",
+       false,
+       "channelmix.min-volume",
+       0.0,
+       "channelmix.max-volume",
+       10.0,
+       "channelmix.normalize",
+       false,
+       "channelmix.mix-lfe",
+       true,
+       "channelmix.upmix",
+       true,
+       "channelmix.lfe-cutoff",
+       0.0,
+       "channelmix.fc-cutoff",
+       0.0,
+       "channelmix.rear-delay",
+       0.0,
+       "channelmix.stereo-widen",
+       0.0,
+       "channelmix.hilbert-taps",
+       0,
+       "channelmix.upmix-method",
+       "none",
+       "resample.quality",
+       4,
+       "resample.disable",
+       false,
+       "dither.noise",
+       0,
+       "dither.method",
+       "none",
+       "debug.wav-path",
+       "",
+       "channelmix.lock-volumes",
+       false,
+       "audioconvert.filter-graph.disable",
+       false,
+       "audioconvert.filter-graph",
+       ""
+      ]
+     },
+     {
+      "device": "hw:6",
+      "deviceName": "",
+      "cardName": "",
+      "latencyOffsetNsec": 0,
+      "params": [
+       "audio.channels",
+       1,
+       "audio.rate",
+       0,
+       "audio.format",
+       "UNKNOWN",
+       "audio.position",
+       "[ MONO ]",
+       "audio.allowed-rates",
+       "[ ]",
+       "api.alsa.period-size",
+       0,
+       "api.alsa.period-num",
+       0,
+       "api.alsa.headroom",
+       0,
+       "api.alsa.start-delay",
+       0,
+       "api.alsa.disable-mmap",
+       false,
+       "api.alsa.disable-batch",
+       false,
+       "api.alsa.disable-tsched",
+       false,
+       "api.alsa.use-chmap",
+       false,
+       "api.alsa.multi-rate",
+       true,
+       "api.alsa.htimestamp",
+       false,
+       "api.alsa.htimestamp.max-errors",
+       64,
+       "latency.internal.rate",
+       0,
+       "latency.internal.ns",
+       0,
+       "clock.name",
+       "api.alsa.c-6"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 124,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "state": "paused",
+   "output-node-id": 84,
+   "input-node-id": 76,
+   "props": {
+    "client.id": 33,
+    "object.serial": 131
+   }
+  }
+ },
+ {
+  "id": 125,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "state": "paused",
+   "output-node-id": 84,
+   "input-node-id": 76,
+   "props": {
+    "client.id": 33,
+    "object.serial": 132
+   }
+  }
+ },
+ {
+  "id": 126,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "state": "paused",
+   "output-node-id": 84,
+   "input-node-id": 79,
+   "props": {
+    "client.id": 33,
+    "object.serial": 133
+   }
+  }
+ },
+ {
+  "id": 127,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "state": "paused",
+   "output-node-id": 84,
+   "input-node-id": 82,
+   "props": {
+    "client.id": 33,
+    "object.serial": 134
+   }
+  }
+ },
+ {
+  "id": 128,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "client.id": 33,
+    "device.api": "v4l2",
+    "device.id": 70,
+    "media.class": "Video/Source",
+    "media.role": "Camera",
+    "node.description": "Cam Link 4K (V4L2)",
+    "node.name": "v4l2_input.pci-0000_0a_00.0-usb-0_2.1.1.4.4.1_1.0",
+    "node.nick": "Cam Link 4K",
+    "object.serial": 135
+   },
+   "params": {
+    "Props": [
+     {
+      "device": "/dev/video0",
+      "deviceName": "",
+      "deviceFd": 0,
+      "brightness": 0,
+      "contrast": 128,
+      "saturation": 128,
+      "hue": 0
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 130,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "WEBRTC VoiceEngine",
+    "application.process.binary": "Discord",
+    "application.process.id": 4377,
+    "object.serial": 155,
+    "pipewire.sec.pid": 773
+   }
+  }
+ },
+ {
+  "id": 131,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "WEBRTC VoiceEngine",
+    "application.process.binary": "Discord",
+    "application.process.id": 4377,
+    "object.serial": 156,
+    "pipewire.sec.pid": 773
+   }
+  }
+ },
+ {
+  "id": 132,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "discord",
+    "application.process.binary": "Discord",
+    "application.process.id": 4474,
+    "object.serial": 157,
+    "pipewire.sec.pid": 773
+   }
+  }
+ },
+ {
+  "id": 139,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "discord_hardware_mute",
+    "application.process.binary": "Discord",
+    "application.process.id": 4377,
+    "object.serial": 169,
+    "pipewire.sec.pid": 773
+   }
+  }
+ },
+ {
+  "id": 140,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "Slack",
+    "application.process.binary": "slack",
+    "application.process.id": 4937,
+    "object.serial": 174,
+    "pipewire.sec.pid": 773
+   }
+  }
+ },
+ {
+  "id": 133,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "Google Chrome input",
+    "application.process.binary": "chrome",
+    "application.process.id": 10862,
+    "object.serial": 258,
+    "pipewire.sec.pid": 773
+   }
+  }
+ },
+ {
+  "id": 91,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "waybar",
+    "application.process.binary": "waybar",
+    "application.process.id": 2211832,
+    "object.serial": 34931,
+    "pipewire.sec.pid": 773
+   }
+  }
+ },
+ {
+  "id": 155,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "waybar",
+    "application.process.binary": "waybar",
+    "application.process.id": 2211832,
+    "object.serial": 34932,
+    "pipewire.sec.pid": 773
+   }
+  }
+ },
+ {
+  "id": 57,
+  "type": "PipeWire:Interface:Client",
+  "info": {
+   "props": {
+    "application.name": "pw-dump",
+    "application.process.binary": "pw-dump",
+    "application.process.id": 3260880,
+    "object.serial": 34991,
+    "pipewire.sec.pid": 3260880
+   }
+  }
+ }
+]

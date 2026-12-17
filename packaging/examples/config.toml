@@ -1,0 +1,69 @@
+# ~/.config/points/config.toml. Every key has a default: with no file,
+# Points shows every device under its own name, never moves the output on
+# its own, and mutes the apps on workspace 10.
+
+# A device: a short name and the PipeWire node names it has (`*` is any
+# run of characters; `points ls` and `wpctl status -n` show the names).
+[device.headset]
+name = "Headset"
+sink = ["alsa_output.usb-SteelSeries_Arctis_Nova_Pro_Wireless*"]
+source = ["alsa_input.usb-SteelSeries_Arctis_Nova_Pro_Wireless*"]
+icon = "headset"                 # speaker, headphones, headset, monitor, bluetooth
+# A wireless base station's sink stays while the headset is off, so ask
+# Coupler (or, without it, headsetcontrol) whether it is on.
+present = "headset"
+coupler = "arctis"               # matches the Coupler device's id or name
+
+[device.speakers]
+name = "Desk"
+sink = ["alsa_output.usb-Focusrite_*"]
+
+[device.tv]
+name = "Monitor"
+sink = ["alsa_output.pci-*hdmi*"]
+icon = "monitor"
+
+# A null sink agents or tests play into. Never a fallback; the lamp turns
+# amber while it is the output.
+[device.agents]
+name = "Agents"
+sink = ["agents_mute"]
+silent = true
+
+[device.mic]
+name = "Mic"
+source = ["alsa_input.usb-Blue_Microphones_Yeti*"]
+
+# When a device comes on or goes off, sound goes to the first one present.
+# A pick you make stays until the next change.
+[route]
+output = ["headset", "speakers", "tv"]
+input = ["mic"]
+
+[presence]
+coupler = "coupler"              # run as `coupler watch --json`
+fallback = "headsetcontrol"      # when Coupler is away; "" for none
+every = 10                       # seconds between fallback probes (10 at least)
+
+[workspaces]
+muted = ["10"]                   # `points mute-workspace` changes the live set
+
+[volume]
+step = 5                         # percent per key
+max = 100                        # the most a key or slider sets
+
+[osd]
+timeout_ms = 1400
+position = "bottom"              # or "top"
+margin = 96
+
+[drawer]
+width = 440.0
+max_height = 0.8
+gap = 8.0
+
+[bar]
+namespace = "waybar"             # the bar's layer namespace
+
+[theme]
+# font = "JetBrainsMono Nerd Font 10"

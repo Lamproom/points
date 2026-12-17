@@ -1,0 +1,444 @@
+//! What the daemon tells the bar, the drawer and the CLI: every output and
+//! input, every app stream with its workspace, the defaults, the lamp's
+//! level and the last of the route log.
+
+use crate::config::Config;
+use crate::graph::{Class, Graph, Node};
+use crate::route::{self, Present};
+use crate::wsmute::{self, Ledger, Procs, Windows};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    /// Sound goes where you can hear it.
+    #[default]
+    Quiet,
+    /// You muted the output.
+    Muted,
+    /// Sound goes somewhere you cannot hear: a silent sink, a device that
+    /// is off, or nothing.
+    Amber,
+    /// No daemon, or no PipeWire.
+    Offline,
+}
+
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Level::Quiet => "quiet",
+            Level::Muted => "muted",
+            Level::Amber => "amber",
+            Level::Offline => "offline",
+        }
+    }
+}
+
+/// An output or an input.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Endpoint {
+    pub id: u32,
+    /// `node.name`.
+    pub name: String,
+    /// The short name from the config, else the device's own.
+    pub label: String,
+    /// The device's own description.
+    pub description: String,
+    /// Its `[device.<key>]`, when the config names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// 0.0 to 1.0 (or above, when boosted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f64>,
+    pub muted: bool,
+    pub default: bool,
+    pub bluetooth: bool,
+    pub silent: bool,
+    /// Whether the thing on the other end is on: `None` while unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub present: Option<bool>,
+    /// speaker, headphones, headset, monitor, bluetooth, silent or mic.
+    pub icon: String,
+}
+
+impl Endpoint {
+    /// The volume as a whole percent.
+    pub fn percent(&self) -> Option<u32> {
+        self.volume.map(|v| (v * 100.0).round().max(0.0) as u32)
+    }
+}
+
+/// An app playing or recording.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct App {
+    pub id: u32,
+    pub app: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// The workspace of its window, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f64>,
+    pub muted: bool,
+    /// Muted because its windows are on a muted workspace.
+    pub held: bool,
+    pub capture: bool,
+    /// The short name of where it plays (or records from).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
+}
+
+/// One line of the route log.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct LogLine {
+    /// Unix milliseconds.
+    pub at: u64,
+    /// out, in, mute or workspace.
+    pub kind: String,
+    /// What changed: where sound goes now, or what was muted.
+    pub what: String,
+    /// Why: you picked it, a device came on or left, a workspace rule.
+    pub why: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Snapshot {
+    pub outputs: Vec<Endpoint>,
+    pub inputs: Vec<Endpoint>,
+    pub apps: Vec<App>,
+    pub level: Level,
+    /// Where headset presence comes from: `coupler`, `fallback`
+    /// (headsetcontrol) or `none`.
+    pub presence: String,
+    pub muted_workspaces: Vec<String>,
+    pub log: Vec<LogLine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_error: Option<String>,
+    /// The PipeWire graph is being read.
+    pub live: bool,
+}
+
+impl Snapshot {
+    pub fn output(&self) -> Option<&Endpoint> {
+        self.outputs.iter().find(|e| e.default)
+    }
+
+    pub fn input(&self) -> Option<&Endpoint> {
+        self.inputs.iter().find(|e| e.default)
+    }
+
+    /// Why the lamp is amber, in a few words.
+    pub fn amber_reason(&self) -> Option<String> {
+        if self.level != Level::Amber {
+            return None;
+        }
+        Some(match self.output() {
+            None => "No output device".into(),
+            Some(o) if o.silent => format!("{} plays to nowhere", o.label),
+            Some(o) => format!("{} is off", o.label),
+        })
+    }
+}
+
+/// A glyph name for a device.
+pub fn icon_for(cfg: &Config, key: Option<&str>, n: &Node) -> String {
+    if let Some(icon) = key
+        .and_then(|k| cfg.device.get(k))
+        .map(|d| {
+            if d.silent {
+                "silent".to_string()
+            } else {
+                d.icon.clone()
+            }
+        })
+        .filter(|i| !i.is_empty())
+    {
+        return icon;
+    }
+    if n.is(Class::Source) {
+        return "mic".into();
+    }
+    let form = n.form.to_lowercase();
+    if n.bluetooth {
+        "bluetooth".into()
+    } else if form.contains("headset") {
+        "headset".into()
+    } else if form.contains("headphone") {
+        "headphones".into()
+    } else if n.name.contains("hdmi") || n.description.contains("HDMI") {
+        "monitor".into()
+    } else {
+        "speaker".into()
+    }
+}
+
+/// Everything the daemon knows, for [`build`].
+pub struct World<'a> {
+    pub cfg: &'a Config,
+    pub graph: &'a Graph,
+    pub present: &'a Present,
+    pub windows: &'a Windows,
+    pub ledger: &'a Ledger,
+    pub muted: &'a BTreeSet<String>,
+    pub procs: &'a dyn Procs,
+    pub presence: &'a str,
+    pub log: &'a [LogLine],
+    pub config_error: Option<String>,
+    pub live: bool,
+}
+
+fn endpoint(w: &World, n: &Node, class: Class) -> Endpoint {
+    let output = class == Class::Sink;
+    let key = w.cfg.device_for(&n.name, output).map(String::from);
+    let level = w.graph.level(n);
+    let dev = key.as_deref().and_then(|k| w.cfg.device.get(k));
+    Endpoint {
+        id: n.id,
+        name: n.name.clone(),
+        label: route::short(w.cfg, key.as_deref(), Some(n)),
+        description: n.label(),
+        volume: level.as_ref().and_then(|l| l.volume()),
+        muted: level.is_some_and(|l| l.mute),
+        default: w.graph.current(class).is_some_and(|d| d.id == n.id),
+        bluetooth: n.bluetooth,
+        silent: dev.is_some_and(|d| d.silent),
+        present: key
+            .as_deref()
+            .and_then(|k| w.present.get(k).copied().flatten()),
+        icon: icon_for(w.cfg, key.as_deref(), n),
+        key,
+    }
+}
+
+/// Endpoints in a stable order: the route's in its order, then the other
+/// configured ones, then the rest, each by label.
+fn ordered(w: &World, class: Class) -> Vec<Endpoint> {
+    let mut list: Vec<Endpoint> = w.graph.of(class).map(|n| endpoint(w, n, class)).collect();
+    let route = if class == Class::Sink {
+        &w.cfg.route.output
+    } else {
+        &w.cfg.route.input
+    };
+    let rank = |e: &Endpoint| match e.key.as_deref() {
+        Some(k) => route.iter().position(|x| x == k).unwrap_or(1000),
+        None => 2000,
+    };
+    list.sort_by(|a, b| {
+        rank(a)
+            .cmp(&rank(b))
+            .then(a.label.cmp(&b.label))
+            .then(a.id.cmp(&b.id))
+    });
+    list
+}
+
+pub fn build(w: World) -> Snapshot {
+    let outputs = ordered(&w, Class::Sink);
+    let inputs = ordered(&w, Class::Source);
+    let mut apps: Vec<App> = w
+        .graph
+        .nodes
+        .values()
+        .filter(|n| n.is(Class::Playback) || n.is(Class::Capture))
+        .map(|n| {
+            let capture = n.is(Class::Capture);
+            let level = w.graph.level(n);
+            let pid = w.graph.stream_pid(n);
+            let target = w.graph.target(n).map(|t| {
+                let key = w.cfg.device_for(&t.name, !capture);
+                route::short(w.cfg, key, Some(t))
+            });
+            App {
+                id: n.id,
+                app: n.app_name().to_string(),
+                pid,
+                workspace: pid.and_then(|p| wsmute::workspace_of(w.windows, p, w.procs)),
+                volume: level.as_ref().and_then(|l| l.volume()),
+                muted: level.is_some_and(|l| l.mute),
+                held: w.ledger.ours.contains(&n.id),
+                capture,
+                target,
+                running: n.state == "running",
+                role: n.role.clone(),
+            }
+        })
+        .collect();
+    apps.sort_by(|a, b| {
+        a.capture
+            .cmp(&b.capture)
+            .then(a.app.to_lowercase().cmp(&b.app.to_lowercase()))
+            .then(a.id.cmp(&b.id))
+    });
+    let out = outputs.iter().find(|e| e.default);
+    let level = if !w.live {
+        Level::Offline
+    } else {
+        match out {
+            None => Level::Amber,
+            Some(o) if o.silent || o.present == Some(false) => Level::Amber,
+            Some(o) if o.muted => Level::Muted,
+            Some(_) => Level::Quiet,
+        }
+    };
+    Snapshot {
+        outputs,
+        inputs,
+        apps,
+        level,
+        presence: w.presence.to_string(),
+        muted_workspaces: w.muted.iter().cloned().collect(),
+        log: w.log.to_vec(),
+        config_error: w.config_error,
+        live: w.live,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::route::Heard;
+
+    struct NoProcs;
+    impl Procs for NoProcs {
+        fn exe(&self, _: u32) -> Option<String> {
+            None
+        }
+        fn parent(&self, _: u32) -> Option<u32> {
+            None
+        }
+    }
+
+    #[test]
+    fn the_desk_as_the_drawer_sees_it() {
+        let cfg = Config::parse(
+            "[device.desk]\nname = \"Desk\"\nsink = [\"*Scarlett*Line1__sink\"]\n[device.arctis]\nname = \"Arctis\"\nsink = [\"*Arctis*\"]\npresent = \"headset\"\ncoupler = \"arctis\"\n[device.agents]\nname = \"Agents\"\nsink = [\"agents_mute\"]\nsilent = true",
+        )
+        .unwrap();
+        let mut g = Graph::new();
+        let first: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../fixtures/pw-dump.json")).unwrap();
+        g.apply(&first);
+        let heard: Heard = [("arctis".to_string(), false)].into();
+        let present = route::presence(&cfg, &g, &heard);
+        let s = build(World {
+            cfg: &cfg,
+            graph: &g,
+            present: &present,
+            windows: &Windows::new(),
+            ledger: &Ledger::default(),
+            muted: &["10".to_string()].into(),
+            procs: &NoProcs,
+            presence: "coupler",
+            log: &[],
+            config_error: None,
+            live: true,
+        });
+        let labels: Vec<&str> = s.outputs.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(&labels[..3], &["Agents", "Arctis", "Desk"]);
+        let out = s.output().unwrap();
+        assert_eq!((out.label.as_str(), out.percent()), ("Desk", Some(50)));
+        assert_eq!(s.level, Level::Quiet);
+        let arctis = &s.outputs[1];
+        assert_eq!(
+            (arctis.present, arctis.muted, arctis.icon.as_str()),
+            (Some(false), true, "speaker")
+        );
+        assert_eq!(s.outputs[0].icon, "silent");
+        assert_eq!(s.input().unwrap().label, "Yeti X");
+        assert_eq!(s.input().unwrap().percent(), Some(64));
+    }
+}
+
+/// The endpoint a name means: its PipeWire id, its `[device.<key>]`, its
+/// short name, its node name, then the first whose names start with or
+/// contain every word of it, any case.
+pub fn find<'e>(list: &'e [Endpoint], name: &str) -> Option<&'e Endpoint> {
+    let q = name.trim().to_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    if let Ok(id) = q.parse::<u32>()
+        && let Some(e) = list.iter().find(|e| e.id == id)
+    {
+        return Some(e);
+    }
+    let exact = |e: &&Endpoint| {
+        e.key.as_deref().is_some_and(|k| k.to_lowercase() == q)
+            || e.label.to_lowercase() == q
+            || e.name.to_lowercase() == q
+    };
+    let starts = |e: &&Endpoint| {
+        e.label.to_lowercase().starts_with(&q) || e.description.to_lowercase().starts_with(&q)
+    };
+    let words = |e: &&Endpoint| {
+        let hay = format!(
+            "{} {} {} {}",
+            e.key.as_deref().unwrap_or(""),
+            e.label,
+            e.description,
+            e.name
+        )
+        .to_lowercase();
+        q.split_whitespace().all(|w| hay.contains(w))
+    };
+    list.iter()
+        .find(exact)
+        .or_else(|| list.iter().find(starts))
+        .or_else(|| list.iter().find(words))
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::*;
+
+    fn ep(id: u32, key: Option<&str>, label: &str, desc: &str, name: &str) -> Endpoint {
+        Endpoint {
+            id,
+            key: key.map(String::from),
+            label: label.into(),
+            description: desc.into(),
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fuzzy_names() {
+        let list = vec![
+            ep(
+                85,
+                Some("arctis"),
+                "Arctis",
+                "Arctis Nova Pro Wireless",
+                "alsa_output.usb-SteelSeries_Arctis",
+            ),
+            ep(
+                83,
+                Some("desk"),
+                "Desk",
+                "Scarlett Solo 4th Gen Headphones",
+                "alsa_output.usb-Focusrite",
+            ),
+            ep(
+                56,
+                None,
+                "GA102 High Definition Audio Controller",
+                "GA102 High Definition Audio Controller",
+                "alsa_output.pci-0000_09_00.1.hdmi-stereo",
+            ),
+        ];
+        assert_eq!(find(&list, "arctis").unwrap().id, 85);
+        assert_eq!(find(&list, "ARC").unwrap().id, 85);
+        assert_eq!(find(&list, "scarlett").unwrap().id, 83);
+        assert_eq!(find(&list, "hdmi").unwrap().id, 56);
+        assert_eq!(find(&list, "83").unwrap().id, 83);
+        assert_eq!(find(&list, "solo headphones").unwrap().id, 83);
+        assert!(find(&list, "kazoo").is_none());
+        assert!(find(&list, " ").is_none());
+    }
+}
