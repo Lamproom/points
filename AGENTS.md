@@ -79,7 +79,9 @@ Update in the same commit:
 - `packaging/man/points.1` and the three files in `packaging/completions`
   for a new command or flag (a test fails until each one mentions it).
 - `packaging/examples/config.toml` for a new config key (a test parses it).
-- `docs/assets/mixer.png` when the drawer looks different (`--shot`).
+- `docs/assets/hero.py` (then run it) when the drawer or the pop-up looks
+  different: it builds them widget for widget, and dot-files' tour draws
+  this drawer from it.
 
 Commits are conventional, scoped by area: `core`, `graph`, `route`,
 `wsmute`, `daemon`, `cli`, `board`, `packaging`, `docs`, `ci`.
