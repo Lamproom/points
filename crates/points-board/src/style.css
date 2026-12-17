@@ -1,0 +1,110 @@
+/* Points' own widgets. Everything every drawer has (the window, the panel,
+   the header, the tabs, the notice line, the footer, section labels,
+   scrollbars) is bar-anchor's look, and the colors are its @ba_ tokens.
+   Override anything for every drawer in ~/.config/bar-anchor/style.css, or
+   for Points alone in ~/.config/points/style.css. */
+
+.page { padding-bottom: 2px; }
+.section { font-weight: bold; margin-top: 4px; }
+
+/* ---- mixer rows ---- */
+.card {
+  background: @ba_tile;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  padding: 8px 10px 4px 10px;
+}
+.card.selected { border-color: @ba_accent; }
+.card.muted .row-value { color: @ba_dim; }
+.card.off { background: alpha(@ba_caution, 0.06); border-color: alpha(@ba_caution, 0.22); }
+.card.off .row-aside { color: @ba_caution; }
+/* Muted by a workspace rule: striped, the way the agents' games look. */
+.card.held {
+  background-image: repeating-linear-gradient(135deg, alpha(@ba_border, 0.35) 0 6px, transparent 6px 12px);
+}
+.card.idle-stream .row-name { color: @ba_dim; }
+.row-icon { color: @ba_accent; font-size: 15px; min-width: 18px; }
+.card.muted .row-icon { color: @ba_dim; }
+.row-name { font-weight: bold; }
+.row-aside { font-size: 11px; }
+.row-value { font-feature-settings: "tnum"; min-width: 36px; }
+
+scale.level { padding: 4px 0 2px 0; }
+scale.level trough {
+  min-height: 4px;
+  border-radius: 2px;
+  background: @ba_track;
+  border: none;
+}
+scale.level highlight {
+  min-height: 4px;
+  border-radius: 2px;
+  background: @ba_accent;
+  border: none;
+}
+scale.level slider {
+  min-width: 12px;
+  min-height: 12px;
+  margin: -5px;
+  border-radius: 999px;
+  background: @ba_bright;
+  border: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+}
+.card.muted scale.level highlight,
+scale.level:disabled highlight { background: @ba_idle; }
+
+button.flat-chip {
+  background: transparent;
+  border: 1px solid @ba_border;
+  border-radius: 999px;
+  box-shadow: none;
+  color: @ba_dim;
+  min-height: 0;
+  padding: 1px 9px;
+  font-size: 11px;
+}
+button.flat-chip:hover { color: @ba_fg; background: @ba_tile_hover; }
+button.flat-chip.active { border-color: @ba_caution; color: @ba_caution; }
+
+/* ---- devices ---- */
+button.device {
+  background: @ba_tile;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  box-shadow: none;
+  color: @ba_fg;
+  padding: 7px 10px;
+  min-height: 0;
+}
+button.device:hover { background: @ba_tile_hover; }
+button.device.active { border-color: @ba_accent; }
+button.device.active .row-name { color: @ba_accent; }
+button.device.off .row-icon { color: @ba_dim; }
+button.device.selected { border-color: @ba_bright; }
+
+/* ---- log ---- */
+.logline { font-size: 11.5px; }
+.log-time { font-feature-settings: "tnum"; }
+.log-kind { color: @ba_dim; min-width: 34px; }
+.log-kind.out, .log-kind.in { color: @ba_accent; }
+.log-kind.mute, .log-kind.ws { color: @ba_caution; }
+.log-what { font-weight: bold; }
+
+/* ---- the pop-up ---- */
+window.osd-window { background: transparent; }
+.pop {
+  background: alpha(@ba_panel, 0.94);
+  border: 1px solid @ba_border;
+  border-radius: 14px;
+  padding: 12px 16px;
+  margin: 8px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+.osd-icon { color: @ba_accent; font-size: 20px; }
+.pop.muted .osd-icon { color: @ba_dim; }
+.osd-title { font-weight: bold; font-size: 14px; }
+.osd-value { font-feature-settings: "tnum"; font-size: 14px; }
+.pop.muted .osd-value { color: @ba_dim; }
+.osd-note { color: @ba_dim; font-size: 11.5px; }
+.pop.muted levelbar.meter block.filled { background: @ba_idle; }
