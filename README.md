@@ -1,0 +1,173 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Lamproom/brand/main/lockups/points-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Lamproom/brand/main/lockups/points-light.svg">
+    <img alt="Points" src="https://raw.githubusercontent.com/Lamproom/brand/main/lockups/points-dark.svg" height="64">
+  </picture>
+</p>
+
+<p align="center">
+  <img src="docs/assets/mixer.png" width="420" alt="The Points drawer on its Mixer tab: the Desk speakers at 50% as the output, the Yeti X mic at 64%, then the apps playing, each with its workspace and where it plays. Google Chrome on workspace 8 and Discord on workspace 2 play to Desk; Exploring the Bleak on workspace 10 is striped and muted, because agents launch their games there.">
+</p>
+
+<p align="center">
+  <b>Every sound on your desk goes where you meant it to.</b><br>
+  An audio lamp for waybar: it names the device you're hearing,<br>
+  follows the headset on and off, and mixes every app from one drawer.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Lamproom/points/actions/workflows/ci.yml"><img src="https://github.com/Lamproom/points/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Lamproom/points/releases/latest"><img src="https://img.shields.io/github/v/release/Lamproom/points?color=88c0d0&amp;label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/status-early%20(0.1)-ebcb8b" alt="Early, version 0.1">
+  <img src="https://img.shields.io/badge/Arch%20%2B%20Hyprland%20first-Linux%20%C2%B7%20PipeWire-a3be8c" alt="Arch and Hyprland first; Linux with PipeWire">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b48ead" alt="MIT license"></a>
+</p>
+
+A set of points sends each train down the track the signalman chose, and
+the lamp beside it shows which way they lie. Points does that for sound:
+[Tannoy](https://github.com/Lamproom/tannoy) says what is playing, Points
+says where it goes.
+
+## Why
+
+My desk was deciding where sound went in four places, and none of them knew
+about the others. A shell script asked the headset's base station over HID
+every two seconds whether the headset was on (about 43,000 times a day, for
+one yes-or-no answer), a Python service walked `/proc` to mute the games my
+agents launch on workspace 10, another script parsed `wpctl status` with sed
+to switch outputs, and swayosd ran inside an `until` loop because it kept
+segfaulting. The waybar module said "56%" and never which device. Points
+replaces all four.
+
+- **A lamp that names the route.** "Desk 50" or "Arctis 40", so you know
+  where the next sound comes out before it does. Dim while muted, amber when
+  sound goes somewhere you can't hear it: the Agents null sink, or the
+  headset's base station with the headset off.
+- **The headset, without polling it.** [Coupler](https://github.com/Lamproom/coupler)
+  owns the headset and Points reads its `coupler watch --json` stream. When
+  the headset comes on, sound moves to it; when it goes off, sound comes back
+  to the desk, but only if you were on the headset. Without Coupler, Points
+  asks `headsetcontrol` itself, no more than every 10 seconds, and says so.
+- **Rules that act on changes, not on state.** A pick you make stays until a
+  device comes or goes. When WirePlumber falls back on its own because your
+  device left, Points moves you to the first one in your route that is on,
+  never to a silent sink.
+- **Its own volume pop-up.** The volume keys go to Points, and the pop-up
+  names the device that changed, so +5 on the headset never lands on the
+  speakers by surprise. Switching outputs shows the same pop-up, with why.
+- **Workspace mutes that don't stick.** Apps whose windows are all on a
+  muted workspace (10 by default) play muted. WirePlumber remembers mutes
+  and replays them on the next launch, so Points keeps a list of the apps it
+  muted and lifts their mute when they open anywhere else. It never touches a
+  mute you set yourself.
+- **A route log that says why.** Every change of output, input or mute is
+  written down with its reason; `points why` prints the last ones.
+
+## What's in the drawer
+
+A click on the lamp opens the drawer out of it, with the same look and keys
+as every other drawer in the suite. **Mixer** has the output and the mic
+with their sliders, then every app playing or recording with its workspace
+and where it plays. **Devices** lists every output and input, the one in use
+lit; a click makes another the default. **Log** is the route log, newest
+first.
+
+<kbd>j</kbd>/<kbd>k</kbd> move, <kbd>h</kbd>/<kbd>l</kbd> turn the selected
+row down or up, <kbd>m</kbd> mutes it, <kbd>o</kbd> switches to the next
+output, <kbd>Enter</kbd> on Devices uses the selected device, <kbd>Tab</kbd>
+or <kbd>1</kbd>-<kbd>3</kbd> switch tabs and <kbd>Esc</kbd> closes.
+
+## Commands
+
+```
+points toggle [--center] [--view V]  open or close the drawer (V: mixer, devices, log)
+points show [--center] [--view V] | hide
+points vol [up|down|+N|-N|N] [--input] [--quiet]   change a volume, with the pop-up
+points mute [on|off|toggle] [--input] [--quiet]    mute the output or the mic
+points pick [NAME] [--input]      make a device the default by any part of its name
+points next [--input]             switch to the next device that is on
+points mute-workspace [WS]        mute or unmute a workspace's apps (the focused one)
+points ls [--json]                outputs, inputs and the apps playing
+points why [N] [--json]           the route log
+points status [--json]            the daemon, the lamp and the headset's source
+points bar                        the waybar module (prints JSON lines)
+points daemon                     run the daemon in the foreground
+points restart                    restart the daemon and the drawer
+```
+
+`points pick arctis` matches the short name, the description or the node
+name, any case; `points pick` with no name opens the drawer on Devices.
+`points ls --json` is what an agent reads to see where sound goes.
+
+## Install
+
+Points is at 0.1. It runs on Linux with PipeWire and WirePlumber; the drawer
+and the pop-up need a Wayland compositor with layer shell (Hyprland, sway,
+niri), and the workspace mutes need Hyprland. It is not on the AUR yet: grab
+a tarball from the [releases](https://github.com/Lamproom/points/releases)
+(each one carries the man page, shell completions, the systemd unit and
+example configs) or build from source:
+
+```sh
+# Arch: the drawer's libraries
+sudo pacman -S --needed gtk4 gtk4-layer-shell
+
+git clone https://github.com/Lamproom/points
+cd points
+cargo build --release
+install -Dm755 target/release/points target/release/points-board -t ~/.local/bin/
+
+mkdir -p ~/.config/systemd/user
+sed 's|^ExecStart=.*|ExecStart=%h/.local/bin/points daemon|' \
+  packaging/systemd/points.service > ~/.config/systemd/user/points.service
+systemctl --user daemon-reload
+systemctl --user enable --now points.service
+```
+
+Then add the lamp to waybar (`packaging/examples/waybar-modules.jsonc`) and
+point the volume keys at it (`packaging/examples/hyprland-binds.lua`). If
+something else draws a volume pop-up (swayosd), stop it, or you'll get two.
+
+## Config
+
+`~/.config/points/config.toml`; every key has a default, and
+[packaging/examples/config.toml](packaging/examples/config.toml) has them
+all. With no file, Points shows every device under its own name, never
+moves the output on its own, and mutes workspace 10. Name your devices and
+give it a route to have it follow the headset:
+
+```toml
+[device.arctis]
+name = "Arctis"
+sink = ["alsa_output.usb-SteelSeries_Arctis_Nova_Pro_Wireless*"]
+present = "headset"   # the base station's sink stays while the headset is off
+coupler = "arctis"    # so Coupler says whether it is on
+
+[device.desk]
+name = "Desk"
+sink = ["alsa_output.usb-Focusrite_*"]
+
+[device.agents]
+name = "Agents"
+sink = ["agents_mute"]
+silent = true         # never a fallback; amber while it is the output
+
+[route]
+output = ["arctis", "desk"]   # the first one that is on wins
+```
+
+## Coming next
+
+0.2 brings rules: TOML rules on app, media role and workspace, sending
+workspace 10 to the Agents sink with a hold-to-listen key in the drawer, a
+guard on WirePlumber's fallback list, and `points probe` so a test can ask
+whether a game made sound. 0.3 talks to the rest of the suite: the meeting
+route from [Logbook](https://github.com/Lamproom/logbook), "you're muted"
+when you talk into a muted mic, ducking music under a voice call, and a
+pre-flight check before a [Timetable](https://github.com/Lamproom/timetable)
+meeting.
+
+## License
+
+MIT

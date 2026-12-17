@@ -1,0 +1,176 @@
+# Points design
+
+Points is the audio routing lamp of the Lamproom suite: where sound goes on
+a PipeWire desk. Tannoy owns what is playing; Points owns where it goes and
+how loud. It never shows a title or a cover, only apps and devices.
+
+## Processes
+
+- `points daemon`: one process, started by `points.service` (or by the
+  first `points bar` or command that finds none). It holds the socket at
+  `$XDG_RUNTIME_DIR/points/points.sock` and a lock beside it.
+- `points-board`: the GTK4 layer-shell drawer and the volume pop-up. The
+  daemon starts it at startup inside a Wayland session, and again when a
+  pop-up or a show has nobody to draw it (at most every 5 seconds).
+- `points bar`: the waybar module. It subscribes and prints the daemon's
+  lines; while the daemon is away it prints the offline line and starts one
+  at most every 10 seconds.
+
+## What the daemon hears
+
+Each source has its own thread; every change runs `react` under the one
+lock.
+
+- **PipeWire**: a `pw-dump --monitor --no-colors` child. The first batch is
+  the whole graph, later ones are the changed objects in full, removals as
+  `{"id": N, "info": null}` and metadata as only the keys that changed
+  (`graph.rs` folds them). It is restarted 2 seconds after it ends, and the
+  graph starts over.
+- **Hyprland**: the event socket (`.socket2.sock`). An `openwindow`,
+  `closewindow`, `movewindow`, `movewindowv2` or `configreloaded` event,
+  settled for 50 ms, rereads `j/clients`. The newest instance on disk is
+  used when `HYPRLAND_INSTANCE_SIGNATURE` names a dead one.
+- **The headset**: `coupler devices --json`, then a `coupler watch --json`
+  child (see below). Only devices with `present = "headset"` need it; with
+  none configured the thread does nothing.
+
+Nothing polls PipeWire or Hyprland. The fallback probe is the one timer.
+
+## Coupler contract
+
+Coupler owns the headset. Each line of `coupler watch --json` is a device,
+and `coupler devices --json` is an array of them:
+
+```json
+{"id": "...", "kind": "headset", "name": "...", "connected": true,
+ "battery_percent": 72, "charging": false}
+```
+
+Points reads `connected` for every `present = "headset"` device whose
+`coupler` value is contained (any case) in the device's id or name. When
+`coupler` is not on PATH (or in `~/.local/bin`) or its stream ends, Points
+logs that it is on the fallback, runs `headsetcontrol -o json` every
+`presence.every` seconds (10 at least) for a minute, then tries Coupler
+again. The probe's first answer counts; after that a change counts only
+when two readings in a row agree, because HID reads flake.
+
+## Presence
+
+`route::presence` says, per configured device, whether it is there:
+
+- `present = "node"` (the default): its sink or source node exists.
+- `present = "headset"`: its node exists and Coupler (or the probe) says
+  it is on. Unknown until one of them has said.
+- `present = "always"`: the same as node; never asks.
+
+## Route rules
+
+`route::decide` runs for the output and the input on every change, with the
+presence before and after it. The first rule that applies wins; none
+applies when no device in the route is on, or the default is already the
+first one on.
+
+1. A device in the route came on (was not known on, is now on) and is the
+   first one on: move to it ("Arctis on").
+2. The device you were hearing is now known off and was not before: move to
+   the first one on ("Arctis off").
+3. There is no default at all: move.
+4. WirePlumber's `default.configured.audio.sink` (or source) names a node
+   that is gone and WirePlumber fell back to another: move ("Desk left").
+5. The default is a `silent` device and was not picked with `points pick`
+   or the drawer: move ("Agents plays to nowhere").
+
+When the graph is first read, the "before" presence is the graph's with
+nothing heard from Coupler, so Coupler's first word is a change: starting
+with the headset on moves to it, and starting on the base station with the
+headset off moves away.
+
+A move is `wpctl set-default <id>`, which also makes it WirePlumber's
+configured default. The daemon does not repeat the same move within 5
+seconds. Every move is logged and shows the pop-up with its reason.
+
+A `silent` device can never be in `route.output`: the config is refused.
+
+## Workspace mutes
+
+`wsmute::reconcile` runs on every change. A playback stream belongs to a
+window when its process owns the window, or an ancestor running the same
+executable does. A stream whose windows are all on a muted workspace (by id
+or name) is muted with `wpctl set-mute <id> 1`, and its app joins the
+ledger. A stream that is muted while its windows are elsewhere is unmuted
+when Points muted it (this run) or its app is in the ledger (WirePlumber
+replayed a mute Points set). A stream with no window is left alone, and so
+is a mute you set yourself.
+
+The muted workspaces start from `workspaces.muted`; `points mute-workspace`
+changes them. Both they and the ledger's apps are kept in
+`~/.local/state/points/state.json`. On first start, Points reads
+workspace-mute.py's `~/.local/state/workspace-mute/` instead, if it is
+there.
+
+## Volumes
+
+Volumes are what wpctl shows: the cube root of the mean linear channel
+volume, 1.0 at 100%. A card's sink keeps its real volume and mute in the
+device's active route (`Route` param, matched by `card.profile.device`), so
+`Graph::level` reads that first. A step lands on the grid (47% up 5 is 50%)
+and never passes `volume.max` (a device already above it can come down).
+Turning a muted device up unmutes it. A volume set but not yet seen in the
+graph is used for the next step for 1.5 seconds, so a held key does not
+repeat itself.
+
+## Socket protocol
+
+Newline-delimited JSON, one request per line, the same shapes as the other
+Lamproom daemons.
+
+Requests (`cmd`): `ping`, `snapshot`, `subscribe` (`kind`: `bar` or
+`board`), `toggle` and `show` (`anchor`, `session`, `view`), `hide`,
+`volume` (`target`, `change`, `osd`), `mute` (`target`, `on`, `osd`),
+`pick` (`input`, `name`), `cycle` (`input`), `mute_workspace`
+(`workspace`), `quit`.
+
+A `target` is `{"kind": "output"}`, `{"kind": "input"}` or
+`{"kind": "node", "id": N}`; a `change` is `{"kind": "step", "by": 5}` or
+`{"kind": "set", "percent": 40}`.
+
+Replies: `{"ok": true}` with `said`, `snapshot`, `version` or `stale` as
+the request needs, or `{"ok": false, "error": "..."}`.
+
+Board events (`event`): `snapshot`, `show`, `toggle`, `hide`, `osd`
+(`icon`, `title`, `value`, `muted`, `note`), `quit`.
+
+## The bar line
+
+`text` is the device's glyph, short name and volume ("Desk 50"), or
+"Desk muted". `class` and `alt` are the level: `quiet`, `muted`, `amber`
+(the default is silent, a device known off, or nothing) or `offline`.
+`tooltip` names the output and input in full, what is playing, the muted
+workspaces and the last route change. `percentage` is the volume.
+
+## Files
+
+- `~/.config/points/config.toml`: see `packaging/examples/config.toml`.
+- `~/.config/points/style.css`: the drawer's and pop-up's override.
+- `~/.local/state/points/route.log`: one JSON line per change (`at`,
+  `kind`, `what`, `why`), cut back to its last 5000 lines.
+- `~/.local/state/points/state.json`: the muted workspaces and the ledger.
+- `~/.local/state/points/daemon.log`, `board.log`.
+
+Every location moves with `POINTS_CONFIG_DIR`, `POINTS_STATE_DIR` and
+`POINTS_RUNTIME_DIR`. `POINTS_NO_BOARD=1` never starts the drawer process;
+`POINTS_DRY_RUN=1` reads PipeWire and never writes to it.
+
+## Later releases
+
+- 0.2 rules: TOML rules on app, media role and workspace with a replay
+  (`points rules test`); workspace 10 routed to the Agents sink instead of
+  muted, with hold-to-listen; the mute ledger for every mute; a guard on
+  WirePlumber's stored fallback list; `points probe`.
+- 0.3 aware: the meeting route from Logbook, "you're muted" from the raw
+  capture level, ducking under a voice stream, a pre-flight check from
+  Timetable, amber for every stream into nowhere, route cards in Telegraph.
+
+The rules engine slots in where `route::decide` and `wsmute::reconcile`
+sit: both are pure functions of the graph, presence and windows, and
+return the moves to make.
