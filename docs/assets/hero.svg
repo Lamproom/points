@@ -139,13 +139,15 @@ text { white-space: pre; font-variant-ligatures: none; font-feature-settings: "l
 </g>
 <g transform="translate(1337.2 0)">
 <g>
-<text x="6.0" y="1062.4" font-family="bar" font-size="15.0" fill="#616E88" text-anchor="start">󰍽 80%</text>
+<text x="6.0" y="1062.4" font-family="bar" font-size="15.0" fill="#616E88" text-anchor="start">󰍽 85%</text>
 </g>
 </g>
 <g transform="translate(1411.2 0)">
 <g>
 <text x="6.0" y="1062.4" font-family="bar" font-size="15.0" fill="#616E88" text-anchor="start">󰂜</text>
 </g>
+</g>
+<g transform="translate(1434.4 0)">
 </g>
 <g transform="translate(1434.4 0)">
 </g>
