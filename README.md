@@ -102,9 +102,16 @@ name, any case; `points pick` with no name opens the drawer on Devices.
 
 ## Install
 
+**On Arch**, add [Lamproom/pkgbuilds](https://github.com/Lamproom/pkgbuilds#install) to your paru config once, then:
+
+```sh
+paru -Sy --pkgbuilds && paru -S lamproom-points-bin
+systemctl --user enable --now points.service
+```
+
 Points is at 0.1. It runs on Linux with PipeWire and WirePlumber; the drawer
 and the pop-up need a Wayland compositor with layer shell (Hyprland, sway,
-niri), and the workspace mutes need Hyprland. It is not on the AUR yet: grab
+niri), and the workspace mutes need Hyprland. Elsewhere, grab
 a tarball from the [releases](https://github.com/Lamproom/points/releases)
 (each one carries the man page, shell completions, the systemd unit and
 example configs) or build from source:
