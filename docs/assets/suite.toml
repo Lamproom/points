@@ -33,6 +33,5 @@ setup = [
 ]
 # Run after that, to check it.
 check = [
-  "points status",
-  "points ls",
+  "points doctor",
 ]

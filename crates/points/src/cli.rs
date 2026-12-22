@@ -28,6 +28,7 @@ Usage:
   points ls [--json]                outputs, inputs and the apps playing
   points why [N] [--json]           the route log: what moved, and why
   points status [--json]            the daemon, the lamp and the headset's source
+  points doctor [--json]            check config, daemon, PipeWire and status
   points bar                        the waybar module (prints JSON lines)
   points daemon                     run the daemon in the foreground
   points restart                    restart the daemon and the drawer
@@ -115,6 +116,7 @@ pub fn run(args: &[String]) -> Result<i32> {
         Some("ls" | "list") => ls(flag(rest, "--json")),
         Some("why" | "log") => why(rest),
         Some("status") => status(flag(rest, "--json")),
+        Some("doctor") => doctor(flag(rest, "--json")),
         Some(other) => Err(anyhow!("unknown command `{other}` (try `points --help`)")),
     }
 }
@@ -358,6 +360,59 @@ fn status(json: bool) -> Result<i32> {
         line("config", format!("problem, using defaults: {e}"));
     }
     Ok(0)
+}
+
+fn doctor(json: bool) -> Result<i32> {
+    let mut checks = Vec::new();
+    let cfg_path = paths::config_file();
+    if cfg_path.exists() {
+        let (_, err) = Config::load();
+        match err {
+            None => checks.push(("config", "ok", cfg_path.display().to_string())),
+            Some(e) => checks.push(("config", "fail", e)),
+        }
+    } else {
+        checks.push(("config", "info", "no config file, using defaults".into()));
+    }
+    if points_core::transport::daemon_alive() {
+        match points_core::protocol::request(&Request::Snapshot) {
+            Ok(r) => {
+                let s = r.snapshot.map(|b| *b).unwrap_or_default();
+                checks.push((
+                    "daemon",
+                    "ok",
+                    format!("running (lamp={})", s.level.as_str()),
+                ));
+                checks.push((
+                    "pipewire",
+                    if s.live { "ok" } else { "warn" },
+                    if s.live { "read" } else { "not read yet" }.into(),
+                ));
+                if let Some(err) = s.config_error {
+                    checks.push(("reload", "fail", err));
+                }
+            }
+            Err(e) => checks.push(("daemon", "fail", format!("unreachable: {e}"))),
+        }
+    } else {
+        checks.push(("daemon", "fail", "not running".into()));
+    }
+    let ok = !checks.iter().any(|(_, lvl, _)| *lvl == "fail");
+    if json {
+        let items: Vec<_> = checks
+            .iter()
+            .map(|(n, l, d)| serde_json::json!({ "name": n, "level": l, "detail": d }))
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({ "ok": ok, "checks": items }))?
+        );
+    } else {
+        for (n, l, d) in &checks {
+            println!("{l:<4} {n}: {d}");
+        }
+    }
+    Ok(if ok { 0 } else { 1 })
 }
 
 /// Asks the daemon to quit and waits until it is gone.
