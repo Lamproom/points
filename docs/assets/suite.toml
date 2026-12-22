@@ -5,12 +5,12 @@
 name = "Points"
 repo = "https://github.com/Lamproom/points"
 language = "Rust"
-# Its module in packages/waybar/.config/waybar/config.jsonc.
+# Its lamp in Gantry's suite layout.
 module = "custom/points"
 # "Points for <purpose>" in the README's list of the suite.
 purpose = "where sound goes"
 # The "In the bar" cell of the suite table.
-lamp = "The device you're hearing and its volume, amber when sound goes nowhere"
+lamp = "Inline volume fader with the active device name, amber when muted or sound goes nowhere"
 # Scripts and programs it replaced. dot-files' build fails if a doc still
 # mentions one outside a sentence that says it was replaced.
 retired = [

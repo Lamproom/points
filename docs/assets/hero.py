@@ -270,8 +270,7 @@ POP = 1.4  # osd.timeout_ms
 STILL = 4.4  # reduced motion: the mixer open on the headset
 
 ALT = (
-    "A dark desktop under a floating waybar of frosted pills, with nothing in the media player. The Points lamp "
-    "in the audio pill reads Desk 42 with a speaker glyph. The headset comes on: the lamp turns to a headset glyph "
+    "A dark desktop under a floating Gantry bar of frosted pills, with nothing in the media player. Points' inline volume fader in the audio pill reads Desk 42 with a speaker glyph. The headset comes on: the lamp turns to a headset glyph "
     "and Nova 42, and a pop-up above the bar says Nova, 42 percent, Nova on. A click on the lamp opens the Points "
     "drawer out of it, on the Mixer tab: the Nova headset and the Yeti X mic with their sliders, then the apps: "
     "Discord and Slack on workspace 2 playing to Nova, Bulwark on workspace 10 striped and muted, and Discord "
