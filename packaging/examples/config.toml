@@ -64,6 +64,7 @@ gap = 8.0
 
 [bar]
 namespace = "waybar"             # the bar's layer namespace
+show_volume = true               # show the volume percent beside the device name
 
 [theme]
 # font = "JetBrainsMono Nerd Font 10"

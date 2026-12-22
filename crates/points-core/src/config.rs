@@ -158,12 +158,15 @@ impl Default for DrawerConfig {
 pub struct BarConfig {
     /// The bar's layer namespace, to place the drawer next to it.
     pub namespace: String,
+    /// Show the output volume percentage beside the device name.
+    pub show_volume: bool,
 }
 
 impl Default for BarConfig {
     fn default() -> Self {
         BarConfig {
             namespace: "waybar".into(),
+            show_volume: true,
         }
     }
 }

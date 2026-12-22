@@ -40,7 +40,7 @@ to switch outputs, and swayosd ran inside an `until` loop because it kept
 segfaulting. The waybar module said "56%" and never which device. Points
 replaces all four.
 
-- **A lamp that names the route.** "Desk 50" or "Arctis 40", so you know
+- **A lamp that names the route.** "Desk 50%" or "Arctis 40%", so you know
   where the next sound comes out before it does. Dim while muted, amber when
   sound goes somewhere you can't hear it: the Agents null sink, or the
   headset's base station with the headset off.

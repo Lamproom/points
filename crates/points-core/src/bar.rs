@@ -1,6 +1,6 @@
 //! The waybar line: one JSON object per change, for a `custom` module with
 //! `"return-type": "json"`. The lamp names the device you are hearing and
-//! its volume ("Desk 50"), dims while muted and turns amber when sound
+//! its volume ("Desk 50%"), dims while muted and turns amber when sound
 //! goes somewhere you cannot hear it.
 
 use crate::model::{Level, Snapshot};
@@ -42,7 +42,7 @@ pub fn glyph(icon: &str, muted: bool) -> &'static str {
     }
 }
 
-pub fn line(s: &Snapshot) -> BarLine {
+pub fn line(s: &Snapshot, cfg: &crate::config::BarConfig) -> BarLine {
     if !s.live || s.level == Level::Offline {
         return offline();
     }
@@ -58,8 +58,10 @@ pub fn line(s: &Snapshot) -> BarLine {
     let pct = out.percent().unwrap_or(0);
     let text = if out.muted {
         format!("{} {} muted", glyph(&out.icon, true), out.label)
+    } else if cfg.show_volume {
+        format!("{} {} {pct}%", glyph(&out.icon, false), out.label)
     } else {
-        format!("{} {} {pct}", glyph(&out.icon, false), out.label)
+        format!("{} {}", glyph(&out.icon, false), out.label)
     };
     BarLine {
         text,
@@ -146,17 +148,40 @@ mod tests {
             icon: "speaker".into(),
             ..Default::default()
         };
-        let l = line(&snap(desk.clone(), Level::Quiet));
-        assert_eq!(l.text, format!("{SPEAKER} Desk 50"));
+        let cfg = crate::config::BarConfig::default();
+        let l = line(&snap(desk.clone(), Level::Quiet), &cfg);
+        assert_eq!(l.text, format!("{SPEAKER} Desk 50%"));
+        assert_eq!(l.percentage, 50);
         assert_eq!(l.class, ["quiet"]);
         assert!(l.tooltip.contains("Output: Scarlett Solo at 50%"));
-        let l = line(&snap(
-            Endpoint {
-                muted: true,
-                ..desk.clone()
-            },
-            Level::Muted,
-        ));
+        let hidden = crate::config::BarConfig {
+            show_volume: false,
+            ..cfg.clone()
+        };
+        let l = line(&snap(desk.clone(), Level::Quiet), &hidden);
+        assert_eq!(l.text, format!("{SPEAKER} Desk"));
+        assert_eq!(l.percentage, 50);
+        let l = line(
+            &snap(
+                Endpoint {
+                    muted: true,
+                    ..desk.clone()
+                },
+                Level::Muted,
+            ),
+            &hidden,
+        );
+        assert_eq!(l.text, format!("{MUTED} Desk muted"));
+        let l = line(
+            &snap(
+                Endpoint {
+                    muted: true,
+                    ..desk.clone()
+                },
+                Level::Muted,
+            ),
+            &cfg,
+        );
         assert_eq!(l.text, format!("{MUTED} Desk muted"));
         let agents = Endpoint {
             label: "Agents".into(),
@@ -164,15 +189,15 @@ mod tests {
             icon: "silent".into(),
             ..desk
         };
-        let l = line(&snap(agents, Level::Amber));
+        let l = line(&snap(agents, Level::Amber), &cfg);
         assert_eq!(l.class, ["amber"]);
         assert!(l.tooltip.starts_with("Agents plays to nowhere"));
-        assert_eq!(line(&Snapshot::default()).class, ["offline"]);
+        assert_eq!(line(&Snapshot::default(), &cfg).class, ["offline"]);
         let none = Snapshot {
             live: true,
             level: Level::Amber,
             ..Default::default()
         };
-        assert_eq!(line(&none).tooltip, "No output device");
+        assert_eq!(line(&none, &cfg).tooltip, "No output device");
     }
 }

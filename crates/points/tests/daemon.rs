@@ -201,7 +201,7 @@ fn workspace_mutes_are_kept() {
     let first = String::from_utf8_lossy(&bar.stdout);
     let line: serde_json::Value = serde_json::from_str(first.lines().next().unwrap()).unwrap();
     assert!(
-        line["text"].as_str().unwrap().contains("Desk 50"),
+        line["text"].as_str().unwrap().contains("Desk 50%"),
         "{first}"
     );
 }

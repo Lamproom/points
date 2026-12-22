@@ -142,8 +142,9 @@ Board events (`event`): `snapshot`, `show`, `toggle`, `hide`, `osd`
 
 ## The bar line
 
-`text` is the device's glyph, short name and volume ("Desk 50"), or
-"Desk muted". `class` and `alt` are the level: `quiet`, `muted`, `amber`
+`text` is the device's glyph, short name and volume ("Desk 50%"), or
+"Desk" when `[bar] show_volume = false`, or "Desk muted". `class` and `alt` are
+the level: `quiet`, `muted`, `amber`
 (the default is silent, a device known off, or nothing) or `offline`.
 `tooltip` names the output and input in full, what is playing, the muted
 workspaces and the last route change. `percentage` is the volume.
