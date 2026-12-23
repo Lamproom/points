@@ -108,3 +108,14 @@ window.osd-window { background: transparent; }
 .pop.muted .osd-value { color: @ba_dim; }
 .osd-note { color: @ba_dim; font-size: 11.5px; }
 .pop.muted levelbar.meter block.filled { background: @ba_idle; }
+
+/* ---- bar-anchor v0.7.0 scale presets (drawer only) ---- */
+window.drawer.scale-comfort .row-icon { font-size: 17px; }
+window.drawer.scale-comfort .row-aside,
+window.drawer.scale-comfort button.flat-chip { font-size: 12.5px; }
+window.drawer.scale-comfort .logline { font-size: 13px; }
+
+window.drawer.scale-large .row-icon { font-size: 19px; }
+window.drawer.scale-large .row-aside,
+window.drawer.scale-large button.flat-chip { font-size: 13.5px; }
+window.drawer.scale-large .logline { font-size: 14.5px; }
