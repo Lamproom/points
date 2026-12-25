@@ -144,7 +144,7 @@ AGENTS = Device("Agents", "Agents (muted)", SILENT, 100, silent=True)
 APPS = (
     Stream("Discord", 70, "2", "Nova"),
     Stream("Slack", 60, "2", "Nova"),
-    Stream("Bulwark", 100, "10", "Nova", muted=True, held=True),
+    Stream("Bulwark", 100, "10", "Agents", muted=False, held=True),
     Stream("Discord", 100, "2", "Yeti X", capture=True),
 )
 ON = Desk((Device("Nova", "Arctis Nova Pro Wireless", HEADSET, 42, default=True), DESK_SPEAKERS, MONITOR_OUT,
@@ -153,13 +153,15 @@ DEVICES = Desk(ON.outputs, ON.inputs, APPS, "Devices")
 
 
 def mix_row(name: str, icon: str, aside: str, volume: int, muted: bool, app: bool, held=False,
-            spot: str | None = None, selected=False) -> Card:
-    """Board::row: the icon, the name, what it is or where it plays, the
-    volume and the mute chip over the slider."""
+            spot: str | None = None, selected=False, device: str | None = None) -> Card:
+    """Board::row: the icon, the name, what it is, the hold-to-listen chip
+    on a held app, the device chip on an app (where it plays), the volume and the mute chip over the slider."""
     top = kit.HBox([
         kit.Label(icon, "row-icon"),
         kit.Label(name, "row-name", ellipsize=True, hexpand=True),
         kit.Label(aside, "dim row-aside", ellipsize=True),
+    ] + ([kit.Button(kit.Label("listen"), ["flat-chip", "listen"], valign="center")] if held else []) + \
+        ([kit.Button(kit.Label(device), ["flat-chip", "device-chip"], valign="center")] if device else []) + [
         kit.Label(f"{volume}%", "row-value"),
         kit.Button(kit.Label("unmute" if muted else "mute"), ["flat-chip"] + (["active"] if muted else []),
                    valign="center"),
@@ -181,10 +183,10 @@ def mixer(d: Desk) -> list:
                     inp.muted, False),
             kit.section("APPS")]
     for k, a in enumerate(d.apps):
-        aside = " \u00b7 ".join(([f"ws {a.workspace}"] if a.workspace else []) +
-                                ([f"{'from' if a.capture else chr(0x2192)} {a.target}"] if a.target else []))
+        aside = f"ws {a.workspace}" if a.workspace else ""
+        device = f"{chr(0x2190) if a.capture else chr(0x2192)} {a.target or 'nothing'}"
         rows.append(mix_row(a.app, MIC if a.capture else PLAYING, aside, a.volume, a.muted, True, a.held,
-                            spot=f"app:{k}"))
+                            spot=f"app:{k}", device=device))
     return rows
 
 
@@ -273,7 +275,7 @@ ALT = (
     "A dark desktop under a floating Gantry bar of frosted pills, with nothing in the media player. Points' inline volume fader in the audio pill reads Desk 42 with a speaker glyph. The headset comes on: the lamp turns to a headset glyph "
     "and Nova 42, and a pop-up above the bar says Nova, 42 percent, Nova on. A click on the lamp opens the Points "
     "drawer out of it, on the Mixer tab: the Nova headset and the Yeti X mic with their sliders, then the apps: "
-    "Discord and Slack on workspace 2 playing to Nova, Bulwark on workspace 10 striped and muted, and Discord "
+    "Discord and Slack on workspace 2 playing to Nova, Bulwark on workspace 10 striped and held on Agents, and Discord "
     "recording from the Yeti X. A click on Devices lists every output, Nova lit and in use, the desk speakers, the "
     "monitor and the silent Agents sink, then the mic. A click outside closes the drawer; the headset goes off, "
     "the pop-up says Nova off and the lamp goes back to Desk 42."

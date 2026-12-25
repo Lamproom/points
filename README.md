@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/hero.svg" width="100%" alt="A dark desktop under a floating Gantry bar of frosted pills, with nothing in the media player. Points' inline volume fader in the audio pill reads Desk 42 with a speaker glyph. The headset comes on: the lamp turns to a headset glyph and Nova 42, and a pop-up above the bar says Nova, 42 percent, Nova on. A click on the lamp opens the Points drawer out of it, on the Mixer tab: the Nova headset and the Yeti X mic with their sliders, then the apps: Discord and Slack on workspace 2 playing to Nova, Bulwark on workspace 10 striped and muted, and Discord recording from the Yeti X. A click on Devices lists every output, Nova lit and in use, the desk speakers, the monitor and the silent Agents sink, then the mic. A click outside closes the drawer; the headset goes off, the pop-up says Nova off and the lamp goes back to Desk 42.">
+  <img src="docs/assets/hero.svg" width="100%" alt="A dark desktop under a floating Gantry bar of frosted pills, with nothing in the media player. Points' inline volume fader in the audio pill reads Desk 42 with a speaker glyph. The headset comes on: the lamp turns to a headset glyph and Nova 42, and a pop-up above the bar says Nova, 42 percent, Nova on. A click on the lamp opens the Points drawer out of it, on the Mixer tab: the Nova headset and the Yeti X mic with their sliders, then the apps: Discord and Slack on workspace 2 playing to Nova, Bulwark on workspace 10 striped and held on Agents, and Discord recording from the Yeti X. A click on Devices lists every output, Nova lit and in use, the desk speakers, the monitor and the silent Agents sink, then the mic. A click outside closes the drawer; the headset goes off, the pop-up says Nova off and the lamp goes back to Desk 42.">
 </p>
 
 <!-- docs -->
@@ -192,14 +192,7 @@ to = "desk"                   # sent there when it starts; `points rules test`
 
 ## Coming next
 
-0.2 brings rules: TOML rules on app, media role and workspace, sending
-workspace 10 to the Agents sink with a hold-to-listen key in the drawer, a
-guard on WirePlumber's fallback list, and `points probe` so a test can ask
-whether a game made sound. 0.3 talks to the rest of the suite: the meeting
-route from [Logbook](https://github.com/Lamproom/logbook), "you're muted"
-when you talk into a muted mic, ducking music under a voice call, and a
-pre-flight check before a [Timetable](https://github.com/Lamproom/timetable)
-meeting.
+An AUR package, so Points installs without the Lamproom package repo.
 
 ## License
 

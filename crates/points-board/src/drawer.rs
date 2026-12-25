@@ -551,7 +551,16 @@ impl Board {
         let (status, chip) = match s.level {
             Level::Quiet => (Status::Go, ""),
             Level::Muted => (Status::Idle, "muted"),
-            Level::Amber => (Status::Caution, "nowhere"),
+            Level::Amber => (
+                Status::Caution,
+                if s.meeting && s.input().is_some_and(|i| i.muted) {
+                    "muted"
+                } else if s.preflight.is_some() {
+                    "meeting"
+                } else {
+                    "nowhere"
+                },
+            ),
             Level::Offline => (Status::Idle, "offline"),
         };
         self.header.set_tone(status, chip);
@@ -663,7 +672,10 @@ impl Board {
             btn.set_valign(gtk::Align::Center);
             describe(
                 &btn,
-                &format!("Let {} start unmuted: clears WirePlumber's stored mute", m.app),
+                &format!(
+                    "Let {} start unmuted: clears WirePlumber's stored mute",
+                    m.app
+                ),
             );
             let (tx, app) = (self.tx.clone(), m.app.clone());
             btn.connect_clicked(move |b| {
@@ -837,7 +849,7 @@ impl Board {
     /// The hold-to-listen chip on a held app's row: the app plays on the
     /// real output while the pointer holds it down.
     fn listen_chip(self: &Rc<Self>, id: u32) -> gtk::Button {
-        let chip = gtk::Button::with_label("hold to listen");
+        let chip = gtk::Button::with_label("listen");
         chip.add_css_class("flat-chip");
         chip.add_css_class("listen");
         chip.set_focus_on_click(false);
@@ -941,7 +953,9 @@ impl Board {
                     chip,
                     &match &a.pinned {
                         Some(p) => format!("{} goes to {p}: click to send it elsewhere", a.app),
-                        None => format!("{} follows the default: click to send it elsewhere", a.app),
+                        None => {
+                            format!("{} follows the default: click to send it elsewhere", a.app)
+                        }
                     },
                 );
             }
@@ -956,7 +970,7 @@ impl Board {
         set_class(&r.root, "idle-stream", !a.running);
         if let Some(chip) = &r.listen {
             chip.set_visible(a.held || a.listening);
-            chip.set_label(if a.listening { "listening" } else { "hold to listen" });
+            chip.set_label(if a.listening { "listening" } else { "listen" });
             set_class(chip, "active", a.listening);
         }
         describe(

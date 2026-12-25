@@ -193,7 +193,7 @@ A stream with no window is left alone, and so is a mute you set yourself.
 
 **Hold to listen.** `points listen on [APP]` plays every held app (or one)
 on the real output until `points listen off`: bind them to a key's press
-and release. The drawer's "hold to listen" chip on a held app's row does
+and release. The drawer's "listen" chip on a held app's row does
 the same while the pointer holds it. The request logs nothing per stream.
 
 The muted workspaces start from `workspaces.muted`; `points mute-workspace`
@@ -329,17 +329,3 @@ Every location moves with `POINTS_CONFIG_DIR`, `POINTS_STATE_DIR` and
 `POINTS_RUNTIME_DIR`, and WirePlumber's state with
 `POINTS_WIREPLUMBER_DIR`. `POINTS_NO_BOARD=1` never starts the drawer process;
 `POINTS_DRY_RUN=1` reads PipeWire and never writes to it.
-
-## Later releases
-
-- 0.2 rules: TOML rules on app, media role and workspace with a replay
-  (`points rules test`); workspace 10 routed to the Agents sink instead of
-  muted, with hold-to-listen; the mute ledger for every mute; a guard on
-  WirePlumber's stored fallback list; `points probe`.
-- 0.3 aware: the meeting route from Logbook, "you're muted" while a
-  meeting is on air, ducking under a voice stream, a pre-flight check from
-  Timetable, amber for every stream into nowhere, route cards in Telegraph.
-
-The rules engine slots in where `route::decide` and `wsmute::reconcile`
-sit: both are pure functions of the graph, presence and windows, and
-return the moves to make.
