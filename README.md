@@ -91,6 +91,7 @@ points mute [on|off|toggle] [--input] [--quiet]    mute the output or the mic
 points pick [NAME] [--input]      make a device the default by any part of its name
 points next [--input]             switch to the next device that is on
 points mute-workspace [WS]        mute or unmute a workspace's apps (the focused one)
+points move APP [DEVICE|default]  send one app to another output (or input), remembered for its next stream
 points ls [--json]                outputs, inputs and the apps playing
 points why [N] [--json]           the route log
 points status [--json]            the daemon, the lamp and the headset's source

@@ -35,6 +35,9 @@ Switch to the next device that is on.
 .BR mute-workspace " [\fIWS\fR]"
 Mute or unmute the apps on a workspace, the focused one by default.
 .TP
+.BR move " \fIAPP\fR [\fIDEVICE\fR|default]"
+Send one app's stream to another output (or, for an app that records, input), by any part of their names or ids. Points remembers it and sends the app's next stream there too; \fBdefault\fR lets it follow the default again.
+.TP
 .BR ls " [" \-\-json ]
 Outputs, inputs and the apps playing.
 .TP

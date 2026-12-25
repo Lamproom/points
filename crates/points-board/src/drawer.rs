@@ -141,6 +141,8 @@ struct Row {
     aside: gtk::Label,
     value: gtk::Label,
     mute: gtk::Button,
+    /// Where an app plays, and a menu of the other devices to send it to.
+    device: Option<gtk::MenuButton>,
     scale: gtk::Scale,
     /// When the user last moved this slider.
     slid: Rc<Cell<Option<Instant>>>,
@@ -390,6 +392,7 @@ impl Board {
                 ("j k", "move"),
                 ("h l", "volume"),
                 ("m", "mute"),
+                ("d", "send to"),
                 ("o", "output"),
                 ("Esc", "close"),
             ],
@@ -443,6 +446,13 @@ impl Board {
             gdk::Key::h | gdk::Key::Left if self.view.get() == View::Mixer => self.nudge(-step),
             gdk::Key::l | gdk::Key::Right if self.view.get() == View::Mixer => self.nudge(step),
             gdk::Key::m if self.view.get() == View::Mixer => self.toggle_mute(),
+            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::d
+                if self.view.get() == View::Mixer =>
+            {
+                if let Some(chip) = self.selected_row().and_then(|r| r.device.clone()) {
+                    chip.popup();
+                }
+            }
             gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::space
                 if self.view.get() == View::Devices =>
             {
@@ -617,10 +627,14 @@ impl Board {
         mute.add_css_class("flat-chip");
         mute.set_focus_on_click(false);
         mute.set_valign(gtk::Align::Center);
+        let device = app.then(|| self.device_chip(id));
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         top.append(&icon);
         top.append(&name_l);
         top.append(&aside);
+        if let Some(chip) = &device {
+            top.append(chip);
+        }
         top.append(&value);
         top.append(&mute);
         let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
@@ -644,6 +658,7 @@ impl Board {
             aside,
             value,
             mute,
+            device,
             scale,
             slid: Rc::new(Cell::new(None)),
             updating: Rc::new(Cell::new(false)),
@@ -683,6 +698,68 @@ impl Board {
             });
         }
         row
+    }
+
+    /// The chip on an app row: where it plays, and on a click every other
+    /// device to send it to, built from the snapshot when it opens.
+    fn device_chip(self: &Rc<Self>, id: u32) -> gtk::MenuButton {
+        let chip = gtk::MenuButton::new();
+        chip.add_css_class("flat-chip");
+        chip.add_css_class("device-chip");
+        chip.set_focus_on_click(false);
+        chip.set_valign(gtk::Align::Center);
+        let popover = gtk::Popover::new();
+        popover.add_css_class("devices-menu");
+        chip.set_popover(Some(&popover));
+        let w = Rc::downgrade(self);
+        chip.set_create_popup_func(move |chip| {
+            let (Some(b), Some(pop)) = (w.upgrade(), chip.popover()) else {
+                return;
+            };
+            let snap = b.snap.borrow();
+            let Some(s) = snap.as_ref() else {
+                return;
+            };
+            let Some(a) = s.apps.iter().find(|a| a.id == id) else {
+                return;
+            };
+            let list = if a.capture { &s.inputs } else { &s.outputs };
+            let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            let item = |text: &str, to: Option<String>, on: bool| {
+                let btn = gtk::Button::with_label(text);
+                btn.add_css_class("menu-item");
+                set_class(&btn, "active", on);
+                let (tx, pop) = (b.tx.clone(), pop.clone());
+                btn.connect_clicked(move |_| {
+                    pop.popdown();
+                    send_with(
+                        &tx,
+                        Request::Move {
+                            app: id.to_string(),
+                            to: to.clone(),
+                        },
+                    );
+                });
+                btn
+            };
+            menu.append(&item(
+                "Follow the default",
+                Some("default".into()),
+                a.pinned.is_none(),
+            ));
+            for e in list {
+                let mut text = e.label.clone();
+                if e.silent {
+                    text.push_str(" \u{b7} silent");
+                } else if e.present == Some(false) {
+                    text.push_str(" \u{b7} off");
+                }
+                let on = a.pinned.as_deref() == Some(e.label.as_str());
+                menu.append(&item(&text, Some(e.name.clone()), on));
+            }
+            pop.set_child(Some(&menu));
+        });
+        chip
     }
 
     /// Sends a slider's value once it settles for a moment.
@@ -748,11 +825,24 @@ impl Board {
         if let Some(ws) = &a.workspace {
             aside.push(format!("ws {ws}"));
         }
-        if let Some(t) = &a.target {
-            aside.push(format!(
-                "{} {t}",
+        let target = a.target.as_deref().unwrap_or("nothing");
+        match &r.device {
+            Some(chip) => {
+                let arrow = if a.capture { "\u{2190}" } else { "\u{2192}" };
+                chip.set_label(&format!("{arrow} {target}"));
+                set_class(chip, "active", a.pinned.is_some());
+                describe(
+                    chip,
+                    &match &a.pinned {
+                        Some(p) => format!("{} goes to {p}: click to send it elsewhere", a.app),
+                        None => format!("{} follows the default: click to send it elsewhere", a.app),
+                    },
+                );
+            }
+            None => aside.push(format!(
+                "{} {target}",
                 if a.capture { "from" } else { "\u{2192}" }
-            ));
+            )),
         }
         r.aside.set_label(&aside.join(" \u{b7} "));
         set_class(&r.root, "held", a.held);

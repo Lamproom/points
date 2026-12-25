@@ -11,6 +11,7 @@ _points() {
         'pick:make a device the default'
         'next:switch to the next device that is on'
         'mute-workspace:mute or unmute the apps on a workspace'
+        'move:send one app to another device'
         'ls:outputs, inputs and apps'
         'why:the route log'
         'status:the daemon and the lamp'
@@ -27,6 +28,7 @@ _points() {
         vol) _arguments '--input[the mic]' '--quiet[no pop-up]' '1:change:(up down +5 -5)' ;;
         mute) _arguments '--input[the mic]' '--quiet[no pop-up]' '1:state:(on off toggle)' ;;
         pick|next) _arguments '--input[the mic]' ;;
+        move) _arguments 'default' ;;
         ls|status|why) _arguments '--json[JSON output]' ;;
     esac
 }

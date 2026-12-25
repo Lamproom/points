@@ -38,6 +38,11 @@ pub struct State {
     windows: Windows,
     ledger: Ledger,
     muted: BTreeSet<String>,
+    /// Apps sent to a device (`points move`, the drawer's chip), by app
+    /// name: the device's `node.name`. Kept in state.json.
+    picks: BTreeMap<String, String>,
+    /// Streams whose arrival was seen, so a pick moves each one once.
+    seen: BTreeSet<u32>,
     log: VecDeque<LogLine>,
     /// The silent sink is the output because you picked it.
     picked_silent: bool,
@@ -132,6 +137,7 @@ fn snapshot(st: &State) -> Snapshot {
         ledger: &st.ledger,
         muted: &st.muted,
         procs: &wsmute::Proc,
+        picks: &st.picks,
         presence: &st.source,
         log: &log,
         config_error: st.cfg_error.clone(),
@@ -244,8 +250,54 @@ fn react(d: &Shared, st: &mut State) {
         }
         st.present = now;
         mute_workspaces(d, st);
+        follow_picks(d, st);
     }
     refresh(st);
+}
+
+/// A new stream of an app you sent somewhere goes there too. Acts on the
+/// stream's arrival only, so moving it again by hand sticks.
+fn follow_picks(d: &Shared, st: &mut State) {
+    let live: BTreeSet<u32> = st
+        .graph
+        .nodes
+        .values()
+        .filter(|n| n.is(Class::Playback) || n.is(Class::Capture))
+        .map(|n| n.id)
+        .collect();
+    st.seen.retain(|id| live.contains(id));
+    let mut moves = vec![];
+    for id in &live {
+        if !st.seen.insert(*id) {
+            continue;
+        }
+        let n = &st.graph.nodes[id];
+        let Some(name) = st.picks.get(n.app_name()) else {
+            continue;
+        };
+        let class = if n.is(Class::Capture) {
+            Class::Source
+        } else {
+            Class::Sink
+        };
+        let Some(dev) = st.graph.by_name(class, name) else {
+            continue;
+        };
+        if st.graph.target(n).is_some_and(|t| t.id == dev.id) {
+            continue;
+        }
+        let key = st.cfg.device_for(name, class == Class::Sink);
+        moves.push((
+            *id,
+            n.app_name().to_string(),
+            name.clone(),
+            route::short(&st.cfg, key, Some(dev)),
+        ));
+    }
+    for (id, app, name, label) in moves {
+        log(st, "move", &app, &format!("plays on {label}, as you sent it"));
+        exec(d, Cmd::Target(id, Some(name)), &format!("moving {app}"));
+    }
 }
 
 fn mute_workspaces(d: &Shared, st: &mut State) {
@@ -301,6 +353,9 @@ struct Saved {
     muted_workspaces: Option<Vec<String>>,
     #[serde(default)]
     muted_apps: BTreeSet<String>,
+    /// Apps sent to a device: app name to `node.name`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    app_outputs: BTreeMap<String, String>,
 }
 
 fn save_state(st: &State) {
@@ -311,6 +366,7 @@ fn save_state(st: &State) {
     let saved = Saved {
         muted_workspaces: Some(st.muted.iter().cloned().collect()),
         muted_apps: st.ledger.apps.clone(),
+        app_outputs: st.picks.clone(),
     };
     let tmp = path.with_extension("tmp");
     if let Ok(text) = serde_json::to_string_pretty(&saved)
@@ -322,16 +378,15 @@ fn save_state(st: &State) {
 
 /// The saved state, else what workspace-mute.py left behind, else the
 /// config's.
-fn load_state(cfg: &Config) -> (BTreeSet<String>, BTreeSet<String>) {
-    if let Some(s) = std::fs::read_to_string(paths::state_file())
+fn load_state(cfg: &Config) -> Saved {
+    if let Some(mut s) = std::fs::read_to_string(paths::state_file())
         .ok()
         .and_then(|t| serde_json::from_str::<Saved>(&t).ok())
     {
-        let ws = s
-            .muted_workspaces
-            .map(|v| v.into_iter().collect())
-            .unwrap_or_else(|| cfg.workspaces.muted.iter().cloned().collect());
-        return (ws, s.muted_apps);
+        if s.muted_workspaces.is_none() {
+            s.muted_workspaces = Some(cfg.workspaces.muted.clone());
+        }
+        return s;
     }
     let old = paths::legacy_workspace_mute_dir();
     let ws: BTreeSet<String> = match std::fs::read_to_string(old.join("workspaces")) {
@@ -347,7 +402,11 @@ fn load_state(cfg: &Config) -> (BTreeSet<String>, BTreeSet<String>) {
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    (ws, apps)
+    Saved {
+        muted_workspaces: Some(ws.into_iter().collect()),
+        muted_apps: apps,
+        ..Saved::default()
+    }
 }
 
 /// Starts `points-board`, preferring the one installed next to `points`,
@@ -630,6 +689,52 @@ fn cycle(d: &Shared, input: bool) -> Reply {
     Reply::said(next.label)
 }
 
+/// Sends one app's stream to a device, or back to the default, and
+/// remembers it for the app's next stream.
+fn move_stream(d: &Shared, app: &str, to: Option<&str>) -> Reply {
+    let mut st = d.lock();
+    let snap = snapshot(&st);
+    let Some(a) = model::find_app(&snap.apps, app) else {
+        let names: Vec<&str> = snap.apps.iter().map(|a| a.app.as_str()).collect();
+        return Reply::err(if names.is_empty() {
+            format!("no app matches `{app}`: nothing is playing or recording")
+        } else {
+            format!("no app matches `{app}` (there is {})", names.join(", "))
+        });
+    };
+    let a = a.clone();
+    let to = to
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("default"));
+    let Some(to) = to else {
+        st.picks.remove(&a.app);
+        save_state(&st);
+        log(&mut st, "move", &a.app, "you let it follow the default");
+        exec(d, Cmd::Target(a.id, None), &format!("moving {}", a.app));
+        refresh(&mut st);
+        return Reply::said(format!("{} follows the default", a.app));
+    };
+    let list = if a.capture { &snap.inputs } else { &snap.outputs };
+    let Some(e) = model::find(list, to) else {
+        let names: Vec<&str> = list.iter().map(|e| e.label.as_str()).collect();
+        return Reply::err(format!(
+            "no {} matches `{to}` (there is {})",
+            if a.capture { "input" } else { "output" },
+            names.join(", ")
+        ));
+    };
+    st.picks.insert(a.app.clone(), e.name.clone());
+    save_state(&st);
+    log(&mut st, "move", &a.app, &format!("you sent it to {}", e.label));
+    exec(
+        d,
+        Cmd::Target(a.id, Some(e.name.clone())),
+        &format!("moving {}", a.app),
+    );
+    refresh(&mut st);
+    Reply::said(format!("{} \u{2192} {}", a.app, e.label))
+}
+
 fn mute_workspace(d: &Shared, ws: Option<String>) -> Reply {
     let Some(ws) = ws.or_else(hypr::active_workspace) else {
         return Reply::err("no workspace given, and Hyprland did not say which is focused");
@@ -751,6 +856,7 @@ fn handle(d: Shared, stream: Stream) {
             Request::Mute { target, on, osd } => mute(&d, target, on, osd),
             Request::Pick { input, name } => pick(&d, input, &name),
             Request::Cycle { input } => cycle(&d, input),
+            Request::Move { app, to } => move_stream(&d, &app, to.as_deref()),
             Request::MuteWorkspace { workspace } => mute_workspace(&d, workspace),
         };
         if !send_line(
@@ -894,7 +1000,12 @@ pub fn run() -> Result<i32> {
         );
         return Ok(points_core::transport::ALREADY_RUNNING);
     };
-    let (muted, apps) = load_state(&cfg);
+    let saved = load_state(&cfg);
+    let muted: BTreeSet<String> = saved
+        .muted_workspaces
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || worker(rx));
     let flag = |v: &str| std::env::var_os(v).is_some_and(|x| !x.is_empty() && x != "0");
@@ -910,9 +1021,11 @@ pub fn run() -> Result<i32> {
             windows: Windows::new(),
             ledger: Ledger {
                 ours: BTreeSet::new(),
-                apps,
+                apps: saved.muted_apps,
             },
             muted,
+            picks: saved.app_outputs,
+            seen: BTreeSet::new(),
             log: journal::read(&paths::route_log(), journal::KEEP).into(),
             picked_silent: false,
             moved: BTreeMap::new(),

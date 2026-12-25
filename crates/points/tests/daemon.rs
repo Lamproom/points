@@ -54,8 +54,23 @@ input = ["yeti"]
 fallback = ""
 "#;
 
+/// An app playing on the desk (node 83): mpv as stream 900, from a client
+/// of pid 4242, linked by 902.
+const MPV: &str = r#"[
+ {"id": 900, "type": "PipeWire:Interface:Client", "info": {"props": {"pipewire.sec.pid": 4242}}},
+ {"id": 901, "type": "PipeWire:Interface:Node", "info": {"state": "running",
+   "props": {"media.class": "Stream/Output/Audio", "application.name": "mpv", "node.name": "mpv", "client.id": 900},
+   "params": {"Props": [{"mute": false, "channelVolumes": [0.125, 0.125]}]}}},
+ {"id": 902, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 901, "input-node-id": 83}}
+]"#;
+
 impl Desk {
     fn new(name: &str) -> Desk {
+        Desk::with(name, "")
+    }
+
+    /// A desk whose `pw-dump` sends `batch` after the first dump.
+    fn with(name: &str, batch: &str) -> Desk {
         let dir = std::env::temp_dir().join(format!("points-e2e-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bin = dir.join("bin");
@@ -64,13 +79,26 @@ impl Desk {
         }
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../points-core/fixtures/pw-dump.json");
+        let extra = dir.join("batch.json");
+        std::fs::write(&extra, batch).unwrap();
         script(
             &bin.join("pw-dump"),
-            &format!("cat '{}'\nexec sleep 30", fixture.display()),
+            &format!(
+                "cat '{}'\nsleep 0.3\ncat '{}'\nexec sleep 30",
+                fixture.display(),
+                extra.display()
+            ),
         );
         script(
             &bin.join("wpctl"),
             &format!("echo \"$*\" >> '{}'", dir.join("wpctl.log").display()),
+        );
+        script(
+            &bin.join("pw-metadata"),
+            &format!(
+                "echo \"pw-metadata $*\" >> '{}'",
+                dir.join("wpctl.log").display()
+            ),
         );
         script(
             &bin.join("coupler"),
@@ -204,4 +232,25 @@ fn workspace_mutes_are_kept() {
         line["text"].as_str().unwrap().contains("Desk 50%"),
         "{first}"
     );
+}
+
+#[test]
+fn one_app_moves_and_is_remembered() {
+    let d = Desk::with("move", MPV);
+    d.wait_for(|| d.run(&["ls", "--json"]).contains("\"mpv\""));
+    let said = d.run(&["move", "mpv", "arctis"]);
+    assert!(said.contains("mpv"), "{said}");
+    d.wait_for(|| {
+        d.wpctl()
+            .contains("pw-metadata 901 target.object alsa_output.usb-SteelSeries_Arctis")
+    });
+    let state = std::fs::read_to_string(d.dir.join("state/state.json")).unwrap();
+    assert!(state.contains("app_outputs") && state.contains("SteelSeries"), "{state}");
+    assert!(d.run(&["why"]).contains("you sent it to Arctis"));
+    d.run(&["move", "mpv", "default"]);
+    d.wait_for(|| d.wpctl().contains("pw-metadata -d 901 target.object"));
+    let state = std::fs::read_to_string(d.dir.join("state/state.json")).unwrap();
+    assert!(!state.contains("SteelSeries"), "{state}");
+    let err = cmd(&d.dir).args(["move", "zoom", "desk"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&err.stderr).contains("no app matches"));
 }

@@ -7,7 +7,7 @@ use crate::graph::{Class, Graph, Node};
 use crate::route::{self, Present};
 use crate::wsmute::{self, Ledger, Procs, Windows};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -91,6 +91,10 @@ pub struct App {
     pub running: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub role: String,
+    /// The device this app was sent to and keeps going to, by its short
+    /// name: `points move` or the drawer's device chip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<String>,
 }
 
 /// One line of the route log.
@@ -186,6 +190,8 @@ pub struct World<'a> {
     pub ledger: &'a Ledger,
     pub muted: &'a BTreeSet<String>,
     pub procs: &'a dyn Procs,
+    /// Apps sent to a device, by app name: the device's `node.name`.
+    pub picks: &'a BTreeMap<String, String>,
     pub presence: &'a str,
     pub log: &'a [LogLine],
     pub config_error: Option<String>,
@@ -265,6 +271,16 @@ pub fn build(w: World) -> Snapshot {
                 target,
                 running: n.state == "running",
                 role: n.role.clone(),
+                pinned: w.picks.get(n.app_name()).map(|name| {
+                    let class = if capture { Class::Source } else { Class::Sink };
+                    let node = w.graph.by_name(class, name);
+                    let key = w.cfg.device_for(name, !capture);
+                    if key.is_some() || node.is_some() {
+                        route::short(w.cfg, key, node)
+                    } else {
+                        name.clone()
+                    }
+                }),
             }
         })
         .collect();
@@ -333,6 +349,7 @@ mod tests {
             ledger: &Ledger::default(),
             muted: &["10".to_string()].into(),
             procs: &NoProcs,
+            picks: &BTreeMap::new(),
             presence: "coupler",
             log: &[],
             config_error: None,
@@ -392,6 +409,23 @@ pub fn find<'e>(list: &'e [Endpoint], name: &str) -> Option<&'e Endpoint> {
         .or_else(|| list.iter().find(words))
 }
 
+/// The app a name means: its PipeWire id, its name in any case, then the
+/// first whose name contains it.
+pub fn find_app<'a>(apps: &'a [App], name: &str) -> Option<&'a App> {
+    let q = name.trim().to_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    if let Ok(id) = q.parse::<u32>()
+        && let Some(a) = apps.iter().find(|a| a.id == id)
+    {
+        return Some(a);
+    }
+    apps.iter()
+        .find(|a| a.app.to_lowercase() == q)
+        .or_else(|| apps.iter().find(|a| a.app.to_lowercase().contains(&q)))
+}
+
 #[cfg(test)]
 mod find_tests {
     use super::*;
@@ -440,5 +474,19 @@ mod find_tests {
         assert_eq!(find(&list, "solo headphones").unwrap().id, 83);
         assert!(find(&list, "kazoo").is_none());
         assert!(find(&list, " ").is_none());
+    }
+
+    #[test]
+    fn apps_by_id_or_name() {
+        let app = |id: u32, name: &str| App {
+            id,
+            app: name.into(),
+            ..Default::default()
+        };
+        let apps = vec![app(7, "Firefox"), app(9, "mpv"), app(12, "mpv-helper")];
+        assert_eq!(find_app(&apps, "9").unwrap().id, 9);
+        assert_eq!(find_app(&apps, "MPV").unwrap().id, 9);
+        assert_eq!(find_app(&apps, "fire").unwrap().id, 7);
+        assert!(find_app(&apps, "zoom").is_none());
     }
 }

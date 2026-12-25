@@ -36,15 +36,15 @@ pub fn monitor(mut each: impl FnMut(Vec<serde_json::Value>)) -> String {
     why
 }
 
-/// One `wpctl` call, at most 3 seconds.
-fn wpctl(args: &[String]) -> Result<(), String> {
-    let mut child = Command::new("wpctl")
+/// One `wpctl` (or `pw-metadata`) call, at most 3 seconds.
+fn tool(program: &str, args: &[String]) -> Result<(), String> {
+    let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("cannot run wpctl: {e}"))?;
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {
         match child.try_wait() {
@@ -56,7 +56,7 @@ fn wpctl(args: &[String]) -> Result<(), String> {
                     let _ = e.read_to_string(&mut err);
                 }
                 return Err(format!(
-                    "wpctl {} failed ({status}): {}",
+                    "{program} {} failed ({status}): {}",
                     args.join(" "),
                     err.trim()
                 ));
@@ -67,7 +67,7 @@ fn wpctl(args: &[String]) -> Result<(), String> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("wpctl {} did not answer", args.join(" ")));
+                return Err(format!("{program} {} did not answer", args.join(" ")));
             }
         }
     }
@@ -81,21 +81,40 @@ pub enum Cmd {
     /// Volume as people see it, 1.0 at 100%.
     Volume(u32, f64),
     Mute(u32, bool),
+    /// Sends a stream to a device by its `node.name` (`target.object` in
+    /// the default metadata, what pavucontrol does through pipewire-pulse),
+    /// or with `None` lets it follow the default again. WirePlumber does
+    /// the moving.
+    Target(u32, Option<String>),
 }
 
 pub fn run(cmd: &Cmd) -> Result<(), String> {
-    let args: Vec<String> = match cmd {
-        Cmd::Default(id) => vec!["set-default".into(), id.to_string()],
-        Cmd::Volume(id, v) => vec![
-            "set-volume".into(),
-            id.to_string(),
-            format!("{:.4}", v.max(0.0)),
-        ],
-        Cmd::Mute(id, on) => vec![
-            "set-mute".into(),
-            id.to_string(),
-            if *on { "1" } else { "0" }.into(),
-        ],
+    let (program, args): (&str, Vec<String>) = match cmd {
+        Cmd::Default(id) => ("wpctl", vec!["set-default".into(), id.to_string()]),
+        Cmd::Volume(id, v) => (
+            "wpctl",
+            vec![
+                "set-volume".into(),
+                id.to_string(),
+                format!("{:.4}", v.max(0.0)),
+            ],
+        ),
+        Cmd::Mute(id, on) => (
+            "wpctl",
+            vec![
+                "set-mute".into(),
+                id.to_string(),
+                if *on { "1" } else { "0" }.into(),
+            ],
+        ),
+        Cmd::Target(id, Some(name)) => (
+            "pw-metadata",
+            vec![id.to_string(), "target.object".into(), name.clone()],
+        ),
+        Cmd::Target(id, None) => (
+            "pw-metadata",
+            vec!["-d".into(), id.to_string(), "target.object".into()],
+        ),
     };
-    wpctl(&args)
+    tool(program, &args)
 }

@@ -56,8 +56,9 @@ directories with `POINTS_CONFIG_DIR`, `POINTS_STATE_DIR` and
 
 ## Rules
 
-- WirePlumber does the moving. Points calls `wpctl` and never writes
-  WirePlumber's state files or PipeWire metadata itself.
+- WirePlumber does the moving. Points calls `wpctl`, and `pw-metadata`
+  only for a stream's `target.object` (how one app is sent to another
+  device), and never writes WirePlumber's state files.
 - Act on changes, not on state. A pick the user made stays until a device
   comes or goes; a new route rule must say which change it reacts to.
 - A `silent` device is never a fallback.

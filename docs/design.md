@@ -108,6 +108,20 @@ changes them. Both they and the ledger's apps are kept in
 workspace-mute.py's `~/.local/state/workspace-mute/` instead, if it is
 there.
 
+## Moving one app
+
+`points move APP DEVICE` and the device chip on an app's row in the
+drawer send one stream to another output (or, for an app that records,
+input): `pw-metadata <stream> target.object <node.name>`, what pavucontrol
+does through pipewire-pulse, and WirePlumber relinks it. `default` deletes
+the key and the stream follows the default again.
+
+WirePlumber 0.5 does not keep a target set this way for the app's next
+stream, so Points does: the app's device is kept in `state.json`
+(`app_outputs`), and a new stream of that app is sent there when it
+arrives, once, so moving it again by hand sticks. `points ls` and the chip
+show it as sent.
+
 ## Volumes
 
 Volumes are what wpctl shows: the cube root of the mean linear channel
@@ -127,8 +141,8 @@ Lamproom daemons.
 Requests (`cmd`): `ping`, `snapshot`, `subscribe` (`kind`: `bar` or
 `board`), `toggle` and `show` (`anchor`, `session`, `view`), `hide`,
 `volume` (`target`, `change`, `osd`), `mute` (`target`, `on`, `osd`),
-`pick` (`input`, `name`), `cycle` (`input`), `mute_workspace`
-(`workspace`), `quit`.
+`pick` (`input`, `name`), `cycle` (`input`), `move` (`app`, `to`),
+`mute_workspace` (`workspace`), `quit`.
 
 A `target` is `{"kind": "output"}`, `{"kind": "input"}` or
 `{"kind": "node", "id": N}`; a `change` is `{"kind": "step", "by": 5}` or
@@ -155,7 +169,8 @@ workspaces and the last route change. `percentage` is the volume.
 - `~/.config/points/style.css`: the drawer's and pop-up's override.
 - `~/.local/state/points/route.log`: one JSON line per change (`at`,
   `kind`, `what`, `why`), cut back to its last 5000 lines.
-- `~/.local/state/points/state.json`: the muted workspaces and the ledger.
+- `~/.local/state/points/state.json`: the muted workspaces, the ledger
+  and the apps sent to a device.
 - `~/.local/state/points/daemon.log`, `board.log`.
 
 Every location moves with `POINTS_CONFIG_DIR`, `POINTS_STATE_DIR` and

@@ -3,7 +3,7 @@ _points() {
     local cur prev cmds
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    cmds="toggle show hide vol mute pick next mute-workspace ls why status bar daemon restart --version --help"
+    cmds="toggle show hide vol mute pick next mute-workspace move ls why status bar daemon restart --version --help"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=($(compgen -W "$cmds" -- "$cur"))
         return
@@ -13,6 +13,7 @@ _points() {
         vol) COMPREPLY=($(compgen -W "up down +5 -5 --input --quiet" -- "$cur")) ;;
         mute) COMPREPLY=($(compgen -W "on off toggle --input --quiet" -- "$cur")) ;;
         pick|next) COMPREPLY=($(compgen -W "--input" -- "$cur")) ;;
+        move) COMPREPLY=($(compgen -W "default" -- "$cur")) ;;
         ls|status) COMPREPLY=($(compgen -W "--json" -- "$cur")) ;;
         why) COMPREPLY=($(compgen -W "--json" -- "$cur")) ;;
     esac

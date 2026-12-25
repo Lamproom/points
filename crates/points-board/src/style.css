@@ -119,3 +119,23 @@ window.drawer.scale-large .row-icon { font-size: 19px; }
 window.drawer.scale-large .row-aside,
 window.drawer.scale-large button.flat-chip { font-size: 13.5px; }
 window.drawer.scale-large .logline { font-size: 14.5px; }
+
+/* ---- the device chip on an app row, and its menu ---- */
+button.device-chip, menubutton.device-chip > button {
+  background: transparent;
+  border: 1px solid @ba_border;
+  border-radius: 999px;
+  box-shadow: none;
+  color: @ba_dim;
+  min-height: 0;
+  padding: 1px 9px;
+  font-size: 11px;
+}
+menubutton.device-chip.active > button { border-color: @ba_accent; color: @ba_accent; }
+popover.devices-menu > contents { background: @ba_panel; border: 1px solid @ba_border; border-radius: 10px; padding: 4px; }
+popover.devices-menu button.menu-item {
+  background: transparent; border: none; box-shadow: none; color: @ba_fg;
+  padding: 4px 10px; min-height: 0; border-radius: 7px;
+}
+popover.devices-menu button.menu-item:hover { background: @ba_tile_hover; }
+popover.devices-menu button.menu-item.active { color: @ba_accent; font-weight: bold; }

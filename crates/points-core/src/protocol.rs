@@ -138,6 +138,15 @@ pub enum Request {
         #[serde(default)]
         input: bool,
     },
+    /// Sends one app's stream to another output (or, for a recording app,
+    /// input): `app` is its PipeWire id or any part of its name, `to` a
+    /// device as `pick` reads it. `to` empty or `default` lets it follow the
+    /// default again. Points remembers the app's device for its next stream.
+    Move {
+        app: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
+    },
     /// Mutes or unmutes a workspace's apps; `null` is the focused one.
     MuteWorkspace {
         #[serde(default)]
@@ -351,6 +360,14 @@ mod tests {
                 target: Target::Output,
                 on: None,
                 osd: false
+            }
+        );
+        let r: Request = serde_json::from_str(r#"{"cmd":"move","app":"mpv","to":"desk"}"#).unwrap();
+        assert_eq!(
+            r,
+            Request::Move {
+                app: "mpv".into(),
+                to: Some("desk".into())
             }
         );
         assert_eq!(

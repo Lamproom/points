@@ -25,6 +25,8 @@ Usage:
   points next [--input]             switch to the next device that is on
   points mute-workspace [WS]        mute or unmute the apps on a workspace
                                     (the focused one by default)
+  points move APP [DEVICE|default]  send one app to another output (or input),
+                                    remembered for its next stream
   points ls [--json]                outputs, inputs and the apps playing
   points why [N] [--json]           the route log: what moved, and why
   points status [--json]            the daemon, the lamp and the headset's source
@@ -110,6 +112,17 @@ pub fn run(args: &[String]) -> Result<i32> {
         Some("next") => said(&Request::Cycle {
             input: flag(rest, "--input"),
         }),
+        Some("move") => {
+            let w = words(rest, &[]);
+            let Some(app) = w.first() else {
+                return Err(anyhow!("usage: points move APP [DEVICE|default]"));
+            };
+            let to = w[1..].join(" ");
+            said(&Request::Move {
+                app: app.clone(),
+                to: (!to.is_empty()).then_some(to),
+            })
+        }
         Some("mute-workspace") => said(&Request::MuteWorkspace {
             workspace: words(rest, &[]).first().cloned(),
         }),
@@ -265,6 +278,10 @@ fn ls(json: bool) -> Result<i32> {
                 .as_deref()
                 .map(|t| format!(" {dir} {t}"))
                 .unwrap_or_default();
+            let target = match &a.pinned {
+                Some(p) => format!("{target} (sent to {p})"),
+                None => target,
+            };
             let muted = if a.held {
                 " (muted: workspace)"
             } else if a.muted {
@@ -632,6 +649,8 @@ mod tests {
             "pick",
             "next",
             "mute-workspace",
+            "move",
+            "default",
             "ls",
             "why",
             "status",
