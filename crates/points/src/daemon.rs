@@ -43,6 +43,10 @@ pub struct State {
     picks: BTreeMap<String, String>,
     /// Streams whose arrival was seen, so a pick moves each one once.
     seen: BTreeSet<u32>,
+    /// Music streams turned down under a voice stream now.
+    ducked: points_core::duck::Now,
+    /// Apps that left while ducked, owed their volume (state.json).
+    owed: points_core::duck::Owed,
     /// Apps muted through Points at your word, kept in state.json.
     asked: BTreeSet<String>,
     /// WirePlumber's stored stream settings (`stream-properties`).
@@ -150,6 +154,7 @@ fn event_line(e: &Event) -> String {
 
 fn snapshot(st: &State) -> Snapshot {
     let log: Vec<LogLine> = st.log.iter().cloned().collect();
+    let ducked: BTreeSet<u32> = st.ducked.keys().copied().collect();
     model::build(World {
         cfg: &st.cfg,
         graph: &st.graph,
@@ -159,6 +164,7 @@ fn snapshot(st: &State) -> Snapshot {
         asked: &st.asked,
         stored: &st.stored,
         listening: &st.listening,
+        ducked: &ducked,
         muted: &st.muted,
         procs: &wsmute::Proc,
         picks: &st.picks,
@@ -277,8 +283,43 @@ fn react(d: &Shared, st: &mut State) {
         mute_workspaces(d, st);
         follow_picks(d, st);
         apply_rules(d, st);
+        duck(d, st);
     }
     refresh(st);
+}
+
+/// Music down while a voice stream plays, and back up after.
+fn duck(d: &Shared, st: &mut State) {
+    use points_core::duck;
+    let streams: Vec<duck::Stream> = st
+        .graph
+        .of(Class::Playback)
+        .map(|n| duck::Stream {
+            id: n.id,
+            app: n.app_name().to_string(),
+            role: n.role.clone(),
+            running: n.state == "running",
+            volume: match st.pending.get(&n.id) {
+                Some((v, at)) if at.elapsed() < Duration::from_millis(1500) => Some(*v),
+                _ => st.graph.level(n).and_then(|l| l.volume()),
+            },
+        })
+        .collect();
+    let owed_before = st.owed.clone();
+    let cfg = st.cfg.duck.clone();
+    let acts = duck::decide(&cfg, &streams, &mut st.ducked, &mut st.owed);
+    for a in acts {
+        let (id, app, to, why) = match a {
+            duck::Act::Lower { id, app, to } => (id, app, to, "ducked under a voice stream"),
+            duck::Act::Restore { id, app, to } => (id, app, to, "back up: the voice stopped"),
+        };
+        log(st, "duck", &app, &format!("{why}, {:.0}%", to * 100.0));
+        st.pending.insert(id, (to, Instant::now()));
+        exec(d, Cmd::Volume(id, to), &format!("ducking {app}"));
+    }
+    if st.owed != owed_before {
+        save_state(st);
+    }
 }
 
 /// The `[[rule]]`s, on the streams Points does not already hold or send
@@ -741,6 +782,9 @@ struct Saved {
     /// Apps muted through Points at your word.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     asked_mutes: BTreeSet<String>,
+    /// Music apps ducked, with the volume they are owed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ducked_apps: points_core::duck::Owed,
 }
 
 fn save_state(st: &State) {
@@ -753,6 +797,7 @@ fn save_state(st: &State) {
         muted_apps: st.ledger.apps.clone(),
         app_outputs: st.picks.clone(),
         asked_mutes: st.asked.clone(),
+        ducked_apps: st.owed.clone(),
     };
     let tmp = path.with_extension("tmp");
     if let Ok(text) = serde_json::to_string_pretty(&saved)
@@ -1428,6 +1473,8 @@ pub fn run() -> Result<i32> {
             seen: BTreeSet::new(),
             said: points_core::rules::Said::new(),
             asked: saved.asked_mutes,
+            ducked: points_core::duck::Now::new(),
+            owed: saved.ducked_apps,
             stored: vec![],
             clearing: BTreeSet::new(),
             wp_stack: vec![],

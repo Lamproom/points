@@ -5,6 +5,7 @@
 pub mod bar;
 pub mod config;
 pub mod coupler;
+pub mod duck;
 pub mod graph;
 pub mod journal;
 pub mod model;

@@ -64,6 +64,14 @@ muted = ["10"]                   # `points mute-workspace` changes the live set
 to = ""                          # where their apps go: a device key, "mute",
                                  # or empty for the first silent device
 
+# Music turns down while a voice stream plays (a call), and back after.
+[duck]
+percent = 30                     # of its volume; 100 turns ducking off
+voice_roles = ["Communication", "Phone"]   # media.role, `*` globs
+voice_apps = []                  # apps that are voice whatever their role
+music_roles = ["Music"]
+music_apps = ["spotify", "mpv"]  # players that set no role
+
 [volume]
 step = 5                         # percent per key
 max = 100                        # the most a key or slider sets

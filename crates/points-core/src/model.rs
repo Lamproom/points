@@ -89,6 +89,9 @@ pub struct App {
     /// Held because its windows are on a muted workspace: sent to the
     /// silent sink, or muted.
     pub held: bool,
+    /// Turned down under a voice stream (`[duck]`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ducked: bool,
     /// Held, and playing for now because you hold to listen.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub listening: bool,
@@ -245,6 +248,8 @@ pub struct World<'a> {
     /// WirePlumber's stored mutes.
     pub stored: &'a [crate::wpstate::Stored],
     pub listening: &'a BTreeSet<u32>,
+    /// Streams ducked now.
+    pub ducked: &'a BTreeSet<u32>,
     pub muted: &'a BTreeSet<String>,
     pub procs: &'a dyn Procs,
     /// Apps sent to a device, by app name: the device's `node.name`.
@@ -327,6 +332,7 @@ pub fn build(w: World) -> Snapshot {
                 muted: level.is_some_and(|l| l.mute),
                 held: w.ledger.ours.contains(&n.id),
                 listening: w.listening.contains(&n.id),
+                ducked: w.ducked.contains(&n.id),
                 capture,
                 target,
                 target_id: to.map(|t| t.id),
@@ -534,6 +540,7 @@ mod tests {
             asked: &BTreeSet::new(),
             stored: &[],
             listening: &BTreeSet::new(),
+            ducked: &BTreeSet::new(),
             muted: &["10".to_string()].into(),
             procs: &NoProcs,
             picks: &BTreeMap::new(),

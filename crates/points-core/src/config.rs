@@ -151,6 +151,35 @@ impl Default for VolumeConfig {
     }
 }
 
+/// `[duck]`: music turned down while a voice stream plays.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DuckConfig {
+    /// Music plays at this percent of its volume during a call; 100 turns
+    /// ducking off.
+    pub percent: u32,
+    /// `media.role`s that are voice (`*` globs, any case).
+    pub voice_roles: Vec<String>,
+    /// Apps that are voice whatever their role: the meeting app.
+    pub voice_apps: Vec<String>,
+    /// `media.role`s that are music.
+    pub music_roles: Vec<String>,
+    /// Apps that are music whatever their role: the players.
+    pub music_apps: Vec<String>,
+}
+
+impl Default for DuckConfig {
+    fn default() -> Self {
+        DuckConfig {
+            percent: 30,
+            voice_roles: vec!["Communication".into(), "Phone".into()],
+            voice_apps: vec![],
+            music_roles: vec!["Music".into()],
+            music_apps: vec![],
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OsdConfig {
@@ -224,6 +253,7 @@ pub struct Config {
     pub presence: PresenceConfig,
     pub workspaces: WorkspacesConfig,
     pub volume: VolumeConfig,
+    pub duck: DuckConfig,
     pub osd: OsdConfig,
     pub drawer: DrawerConfig,
     pub bar: BarConfig,

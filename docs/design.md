@@ -193,6 +193,23 @@ stream, so Points does: the app's device is kept in `state.json`
 arrives, once, so moving it again by hand sticks. `points ls` and the chip
 show it as sent.
 
+## Ducking
+
+`duck::decide` runs on every change. While any running playback stream is
+voice (`[duck] voice_roles`, default Communication and Phone, or
+`voice_apps`), every music stream (`music_roles`, default Music, or
+`music_apps`; voice wins when both match) is set to `percent` (30) of its
+volume with `wpctl set-volume`, once, and logged as `duck`. When no voice
+plays, each comes back to the volume it had, unless it was turned by hand
+meanwhile (it is no longer at the ducked level). `percent = 100` turns
+ducking off.
+
+WirePlumber stores an app's volume for its next stream, so a music app
+that quits while ducked would start low. The ducked apps and their volumes
+are kept in `state.json` (`ducked_apps`); one that starts again with no
+voice playing, still at the ducked level, is put back. The drawer marks a
+ducked app's row.
+
 ## Volumes
 
 Volumes are what wpctl shows: the cube root of the mean linear channel

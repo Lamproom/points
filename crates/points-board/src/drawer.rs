@@ -928,6 +928,9 @@ impl Board {
         if let Some(ws) = &a.workspace {
             aside.push(format!("ws {ws}"));
         }
+        if a.ducked {
+            aside.push("ducked".to_string());
+        }
         let target = a.target.as_deref().unwrap_or("nothing");
         match &r.device {
             Some(chip) => {
