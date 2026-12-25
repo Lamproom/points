@@ -58,7 +58,10 @@ replaces all four.
   never to a silent sink.
 - **Its own volume pop-up.** The volume keys go to Points, and the pop-up
   names the device that changed, so +5 on the headset never lands on the
-  speakers by surprise. Switching outputs shows the same pop-up, with why.
+  speakers by surprise. Switching outputs shows the same pop-up, with why,
+  and a move Points makes on its own leaves a card in
+  [Telegraph](https://github.com/Lamproom/telegraph)'s drawer with a "Back
+  to" button that undoes it.
 - **Workspace holds that don't stick.** Apps whose windows are all on a
   muted workspace (10 by default) are sent to the silent Agents sink, and
   come back when a window moves elsewhere. Hold a key (`points listen on` on

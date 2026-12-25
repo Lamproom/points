@@ -43,6 +43,9 @@ pub struct State {
     picks: BTreeMap<String, String>,
     /// Streams whose arrival was seen, so a pick moves each one once.
     seen: BTreeSet<u32>,
+    /// The route card on screen: its notification id, and the pid of the
+    /// `notify-send` waiting for its action.
+    card: (Option<u32>, Option<u32>),
     /// Logbook records a meeting.
     on_air: bool,
     /// The meeting Timetable says starts soon, for the pre-flight check.
@@ -275,6 +278,8 @@ fn react(d: &Shared, st: &mut State) {
             }
             st.moved.insert(class, (mv.to, Instant::now()));
             st.before_meeting.remove(&class);
+            let back = back_to(st, class);
+            card(d, st, class, &mv.label, &mv.why, back);
             let output = class == Class::Sink;
             if output {
                 st.picked_silent = false;
@@ -331,6 +336,8 @@ fn meeting_route(d: &Shared, st: &mut State, on: bool) {
                 st.before_meeting.insert(class, (c, name));
             }
             st.moved.insert(class, (id, Instant::now()));
+            let back = back_to(st, class);
+            card(d, st, class, &label, "a meeting is on air", back);
             log(st, kind, &label, "a meeting is on air");
             exec(d, Cmd::Default(id), &format!("moving to {label} for the meeting"));
             if output {
@@ -362,6 +369,89 @@ fn meeting_route(d: &Shared, st: &mut State, on: bool) {
             exec(d, Cmd::Default(id), &format!("moving back to {label}"));
         }
     }
+}
+
+/// Where an undo would go: the default now, by node name and short name.
+fn back_to(st: &State, class: Class) -> Option<(String, String)> {
+    let n = st.graph.current(class)?;
+    let key = st.cfg.device_for(&n.name, class == Class::Sink);
+    Some((n.name.clone(), route::short(&st.cfg, key, Some(n))))
+}
+
+/// A route change as a notification card (Telegraph's drawer keeps it),
+/// with "Back to Desk" when there was somewhere to go back to. One card at
+/// a time: each replaces the last, whose undo would be stale.
+fn card(d: &Shared, st: &mut State, class: Class, label: &str, why: &str, back: Option<(String, String)>) {
+    if !st.cfg.cards.route || d.dry {
+        return;
+    }
+    if let (_, Some(pid)) = st.card {
+        // SAFETY: a signal to the notify-send this daemon started.
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+    }
+    let output = class == Class::Sink;
+    let mut cmd = std::process::Command::new(&st.cfg.cards.program);
+    cmd.args(["--app-name=Points", "--urgency=low", "--print-id"])
+        .arg(format!(
+            "--icon={}",
+            if output { "audio-speakers" } else { "audio-input-microphone" }
+        ))
+        .arg("--hint=string:category:device");
+    if let (Some(id), _) = st.card {
+        cmd.arg(format!("--replace-id={id}"));
+    }
+    if let Some((_, back_label)) = &back {
+        cmd.arg(format!("--action=undo=Back to {back_label}"));
+    }
+    let title = format!("{} {label}", if output { "Sound on" } else { "Mic on" });
+    cmd.arg(title).arg(why);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("points: cannot send a card: {e}");
+            return;
+        }
+    };
+    st.card.1 = Some(child.id());
+    let Some(out) = child.stdout.take() else {
+        return;
+    };
+    let dd = d.clone();
+    let pid = child.id();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            let line = line.trim();
+            let mut st = dd.lock();
+            if let Ok(id) = line.parse::<u32>() {
+                st.card.0 = Some(id);
+            } else if line == "undo"
+                && let Some((name, _)) = &back
+            {
+                let snap = snapshot(&st);
+                let list = if output { &snap.outputs } else { &snap.inputs };
+                match list.iter().find(|e| e.name == *name).cloned() {
+                    Some(e) => set_default(&dd, &mut st, &e, !output, "you put it back"),
+                    None => {
+                        let what = name.clone();
+                        log(&mut st, if output { "out" } else { "in" }, &what, "cannot put it back: it is gone");
+                    }
+                }
+            }
+        }
+        let _ = child.wait();
+        let mut st = dd.lock();
+        if st.card.1 == Some(pid) {
+            st.card.1 = None;
+        }
+    });
 }
 
 /// Logbook's bar lines: a meeting on air is one with the class `meeting`.
@@ -1592,6 +1682,7 @@ pub fn run() -> Result<i32> {
             seen: BTreeSet::new(),
             said: points_core::rules::Said::new(),
             asked: saved.asked_mutes,
+            card: (None, None),
             on_air: false,
             upcoming: None,
             before_meeting: BTreeMap::new(),

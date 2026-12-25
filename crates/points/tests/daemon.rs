@@ -108,6 +108,14 @@ impl Desk {
             &bin.join("wpctl"),
             &format!("echo \"$*\" >> '{}'", dir.join("wpctl.log").display()),
         );
+        // Never the desktop's notifications: a card is a line in a file.
+        script(
+            &bin.join("notify-send"),
+            &format!(
+                "echo \"$*\" >> '{}'\necho 7\nexec sleep 30",
+                dir.join("cards.log").display()
+            ),
+        );
         script(
             &bin.join("pw-metadata"),
             &format!(
@@ -194,6 +202,28 @@ fn the_headset_coming_on_moves_the_output() {
     assert!(why.contains("Arctis on"), "{why}");
     let status = d.run(&["status"]);
     assert!(status.contains("Coupler"), "{status}");
+}
+
+#[test]
+fn a_route_change_is_a_card_that_undoes_it() {
+    let d = Desk::build("card", "", &[], CONFIG, &|dir| {
+        // The card's Back to Desk is taken a moment after it shows.
+        script(
+            &dir.join("bin/notify-send"),
+            &format!(
+                "echo \"$*\" >> '{}'\necho 7\nsleep 0.5\necho undo\nexec sleep 30",
+                dir.join("cards.log").display()
+            ),
+        );
+    });
+    d.wait_for(|| d.wpctl().contains("set-default 85"));
+    d.wait_for(|| d.run(&["why"]).contains("you put it back"));
+    d.wait_for(|| d.wpctl().ends_with("set-default 83\n"));
+    let cards = std::fs::read_to_string(d.dir.join("cards.log")).unwrap();
+    assert!(
+        cards.contains("--action=undo=Back to Desk") && cards.contains("Sound on Arctis"),
+        "{cards}"
+    );
 }
 
 #[test]

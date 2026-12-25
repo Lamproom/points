@@ -74,6 +74,12 @@ muted = ["10"]                   # `points mute-workspace` changes the live set
 to = ""                          # where their apps go: a device key, "mute",
                                  # or empty for the first silent device
 
+# When Points moves the output or input on its own, a notification card
+# (Telegraph's drawer keeps it) says why, with "Back to <device>".
+[cards]
+route = true
+program = "notify-send"          # or anything that takes its flags
+
 # Music turns down while a voice stream plays (a call), and back after.
 [duck]
 percent = 30                     # of its volume; 100 turns ducking off

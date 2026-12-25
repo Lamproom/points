@@ -179,6 +179,27 @@ impl Default for MeetingConfig {
     }
 }
 
+/// `[cards]`: route changes as notifications (Telegraph's cards), with an
+/// action that undoes them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CardsConfig {
+    /// A card when Points moves the output or input on its own.
+    pub route: bool,
+    /// The program that sends them, libnotify's `notify-send` or one that
+    /// takes the same flags.
+    pub program: String,
+}
+
+impl Default for CardsConfig {
+    fn default() -> Self {
+        CardsConfig {
+            route: true,
+            program: "notify-send".into(),
+        }
+    }
+}
+
 /// `[duck]`: music turned down while a voice stream plays.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -283,6 +304,7 @@ pub struct Config {
     pub workspaces: WorkspacesConfig,
     pub volume: VolumeConfig,
     pub duck: DuckConfig,
+    pub cards: CardsConfig,
     pub osd: OsdConfig,
     pub drawer: DrawerConfig,
     pub bar: BarConfig,

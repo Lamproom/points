@@ -85,6 +85,17 @@ nothing heard from Coupler, so Coupler's first word is a change: starting
 with the headset on moves to it, and starting on the base station with the
 headset off moves away.
 
+**Cards.** A move Points makes on its own (these rules, a meeting) is also
+a notification: `notify-send --app-name=Points --urgency=low --print-id`
+with the hint `category: device`, the title "Sound on Arctis" (or "Mic
+on") and the reason, and an action "Back to Desk" naming the default it
+left. Telegraph keeps it in its drawer after the popup goes; the action
+makes that device the default again ("you put it back"). One card at a
+time: the next replaces it (`--replace-id`) and the `notify-send` waiting
+on the old one is stopped, since its undo would be stale. `[cards] route =
+false` turns them off; `program` is any sender with the same flags. A dry
+run sends none.
+
 A move is `wpctl set-default <id>`, which also makes it WirePlumber's
 configured default. The daemon does not repeat the same move within 5
 seconds. Every move is logged and shows the pop-up with its reason.
