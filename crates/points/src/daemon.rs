@@ -43,6 +43,12 @@ pub struct State {
     picks: BTreeMap<String, String>,
     /// Streams whose arrival was seen, so a pick moves each one once.
     seen: BTreeSet<u32>,
+    /// Logbook records a meeting.
+    on_air: bool,
+    /// Where output and input were when the meeting moved them, and where
+    /// it moved them to (node names), to go back after. A pick or a route
+    /// move meanwhile forgets it.
+    before_meeting: BTreeMap<Class, (String, String)>,
     /// Music streams turned down under a voice stream now.
     ducked: points_core::duck::Now,
     /// Apps that left while ducked, owed their volume (state.json).
@@ -172,6 +178,7 @@ fn snapshot(st: &State) -> Snapshot {
         log: &log,
         config_error: st.cfg_error.clone(),
         live: st.live,
+        meeting: st.on_air,
     })
 }
 
@@ -264,6 +271,7 @@ fn react(d: &Shared, st: &mut State) {
                 continue;
             }
             st.moved.insert(class, (mv.to, Instant::now()));
+            st.before_meeting.remove(&class);
             let output = class == Class::Sink;
             if output {
                 st.picked_silent = false;
@@ -286,6 +294,86 @@ fn react(d: &Shared, st: &mut State) {
         duck(d, st);
     }
     refresh(st);
+}
+
+/// A meeting went on air or ended: the output and input go to the
+/// `[meeting]` devices, the first present of each, and back after to where
+/// they were, if they are still there and nobody moved them meanwhile.
+fn meeting_route(d: &Shared, st: &mut State, on: bool) {
+    st.on_air = on;
+    for class in [Class::Sink, Class::Source] {
+        let output = class == Class::Sink;
+        let kind = if output { "out" } else { "in" };
+        let cur = st.graph.current(class).map(|n| n.name.clone());
+        if on {
+            let list = if output {
+                &st.cfg.meeting.output
+            } else {
+                &st.cfg.meeting.input
+            };
+            let Some((node, key)) = list.iter().find_map(|k| {
+                (st.present.get(k) == Some(&Some(true)))
+                    .then(|| route::node_of(&st.cfg, &st.graph, k, class))
+                    .flatten()
+                    .map(|n| (n, k.clone()))
+            }) else {
+                continue;
+            };
+            if cur.as_deref() == Some(node.name.as_str()) {
+                continue;
+            }
+            let (id, name) = (node.id, node.name.clone());
+            let label = route::short(&st.cfg, Some(&key), Some(node));
+            if let Some(c) = cur {
+                st.before_meeting.insert(class, (c, name));
+            }
+            st.moved.insert(class, (id, Instant::now()));
+            log(st, kind, &label, "a meeting is on air");
+            exec(d, Cmd::Default(id), &format!("moving to {label} for the meeting"));
+            if output {
+                let snap = snapshot(st);
+                if let Some(e) = snap.outputs.iter().find(|e| e.id == id) {
+                    let o = osd_for(e, "a meeting is on air");
+                    osd(d, st, o);
+                }
+            }
+        } else {
+            // Gone when you (or a device coming or going) moved it since.
+            let Some((was, _)) = st.before_meeting.remove(&class) else {
+                continue;
+            };
+            if cur.as_deref() == Some(was.as_str()) {
+                continue;
+            }
+            let Some(node) = st.graph.by_name(class, &was) else {
+                continue;
+            };
+            let key = st.cfg.device_for(&was, output);
+            if key.is_some_and(|k| st.present.get(k) == Some(&Some(false))) {
+                continue;
+            }
+            let id = node.id;
+            let label = route::short(&st.cfg, key, Some(node));
+            st.moved.insert(class, (id, Instant::now()));
+            log(st, kind, &label, "the meeting is over");
+            exec(d, Cmd::Default(id), &format!("moving back to {label}"));
+        }
+    }
+}
+
+/// Logbook's bar lines: a meeting on air is one with the class `meeting`.
+fn logbook_thread(d: Shared) {
+    if !d.lock().cfg.meeting.logbook {
+        return;
+    }
+    crate::peers::follow("logbook", |line| {
+        let on = line.is_some_and(|l| crate::peers::classes(&l).iter().any(|c| c == "meeting"));
+        let mut st = d.lock();
+        if on != st.on_air {
+            meeting_route(&d, &mut st, on);
+            react(&d, &mut st);
+        }
+    })
 }
 
 /// Music down while a voice stream plays, and back up after.
@@ -1096,6 +1184,7 @@ fn pick(d: &Shared, input: bool, name: &str) -> Reply {
 
 fn set_default(d: &Shared, st: &mut State, e: &Endpoint, input: bool, why: &str) {
     let class = if input { Class::Source } else { Class::Sink };
+    st.before_meeting.remove(&class);
     st.moved.insert(class, (e.id, Instant::now()));
     if !input {
         st.picked_silent = e.silent;
@@ -1473,6 +1562,8 @@ pub fn run() -> Result<i32> {
             seen: BTreeSet::new(),
             said: points_core::rules::Said::new(),
             asked: saved.asked_mutes,
+            on_air: false,
+            before_meeting: BTreeMap::new(),
             ducked: points_core::duck::Now::new(),
             owed: saved.ducked_apps,
             stored: vec![],
@@ -1514,6 +1605,7 @@ pub fn run() -> Result<i32> {
         windows_thread,
         presence_thread,
         wireplumber_thread,
+        logbook_thread,
     ] {
         let d = d.clone();
         std::thread::spawn(move || f(d));

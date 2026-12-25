@@ -127,6 +127,26 @@ rule that matches (or that it is held or sent by you), then for each app in
 the route log the rule its name alone matches, "maybe" when the rule also
 needs a role or a workspace the log does not keep.
 
+## Meetings
+
+Points subscribes to Logbook's bar lines on its socket
+(`$XDG_RUNTIME_DIR/logbook/logbook.sock`, `{"cmd":"subscribe","kind":
+"bar"}`), as waybar's module does, and hears a meeting go on air when a
+line's class has `meeting` (Logbook records one) and end when it does not
+or Logbook goes away. It polls nothing; while Logbook is away it connects
+again every 10 seconds, 30 while its socket is not there. `[meeting]
+logbook = false` turns it off.
+
+On air, the output and the input move to the first present device of
+`[meeting] output` and `input` (logged "a meeting is on air", with the
+pop-up), remembering where they were; when it ends they go back, unless
+you picked another device or a device came or went meanwhile, the old one
+is gone or known off, or it is already there. A list left empty leaves
+that side alone. While a meeting is on air and the default input is
+muted, the lamp is amber: "You're muted, and a meeting is on air". A mute
+is applied inside PipeWire before any capture sees the signal, so Points
+cannot hear you talk into it; it warns on the mute itself.
+
 ## Workspace holds
 
 `wsmute::reconcile` runs on every change. A playback stream belongs to a
@@ -293,8 +313,8 @@ Every location moves with `POINTS_CONFIG_DIR`, `POINTS_STATE_DIR` and
   (`points rules test`); workspace 10 routed to the Agents sink instead of
   muted, with hold-to-listen; the mute ledger for every mute; a guard on
   WirePlumber's stored fallback list; `points probe`.
-- 0.3 aware: the meeting route from Logbook, "you're muted" from the raw
-  capture level, ducking under a voice stream, a pre-flight check from
+- 0.3 aware: the meeting route from Logbook, "you're muted" while a
+  meeting is on air, ducking under a voice stream, a pre-flight check from
   Timetable, amber for every stream into nowhere, route cards in Telegraph.
 
 The rules engine slots in where `route::decide` and `wsmute::reconcile`

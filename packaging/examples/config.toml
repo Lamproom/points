@@ -40,6 +40,16 @@ source = ["alsa_input.usb-Blue_Microphones_Yeti*"]
 output = ["headset", "speakers", "tv"]
 input = ["mic"]
 
+# While Logbook records a meeting, sound goes to the meeting devices (the
+# first one present of each) and back after. The lamp turns amber while the
+# mic is muted during one. Before a Timetable meeting with a link, Points
+# checks the meeting devices are on and the mic is not muted.
+[meeting]
+output = ["headset"]             # empty leaves the output alone
+input = ["headset"]
+logbook = true                   # follow Logbook's meetings
+timetable = true                 # the pre-flight check
+
 # Rules send one app's stream to a device by its app name (`*` globs, any
 # case), media role or the workspace of its window; every key given must
 # match, and the first rule that does wins. A stream moves when it arrives

@@ -94,6 +94,22 @@ pub fn wireplumber_dir() -> PathBuf {
     })
 }
 
+/// Another Lamproom daemon's socket (`logbook`, `timetable`):
+/// `$XDG_RUNTIME_DIR/<app>/<app>.sock`. `POINTS_PEERS_DIR` puts them all
+/// in one folder as `<app>.sock`, for tests.
+pub fn peer_socket(app: &str) -> PathBuf {
+    if let Some(d) = env_dir("POINTS_PEERS_DIR") {
+        return d.join(format!("{app}.sock"));
+    }
+    let dir = match env_dir("XDG_RUNTIME_DIR") {
+        Some(d) => d.join(app),
+        None => env_dir("TMPDIR")
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join(format!("{app}-{}", unsafe { libc::getuid() })),
+    };
+    dir.join(format!("{app}.sock"))
+}
+
 pub fn daemon_log() -> PathBuf {
     state_dir().join("daemon.log")
 }

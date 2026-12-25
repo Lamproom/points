@@ -151,6 +151,34 @@ impl Default for VolumeConfig {
     }
 }
 
+/// `[meeting]`: where sound goes while a meeting is on (Logbook records
+/// one), and the checks before one (Timetable's next event).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MeetingConfig {
+    /// Device keys for the output during a meeting, the first one present
+    /// wins; empty leaves the output alone.
+    pub output: Vec<String>,
+    /// The same for the microphone.
+    pub input: Vec<String>,
+    /// Follow Logbook: a meeting it records is on air.
+    pub logbook: bool,
+    /// Check the meeting devices and the mic before a Timetable meeting
+    /// with a link.
+    pub timetable: bool,
+}
+
+impl Default for MeetingConfig {
+    fn default() -> Self {
+        MeetingConfig {
+            output: vec![],
+            input: vec![],
+            logbook: true,
+            timetable: true,
+        }
+    }
+}
+
 /// `[duck]`: music turned down while a voice stream plays.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -248,6 +276,7 @@ pub struct ThemeConfig {
 pub struct Config {
     pub device: BTreeMap<String, DeviceConfig>,
     pub route: RouteConfig,
+    pub meeting: MeetingConfig,
     #[serde(rename = "rule", skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<Rule>,
     pub presence: PresenceConfig,
@@ -304,6 +333,22 @@ impl Config {
                 return Err(format!(
                     "[route] names `{key}`, which no [device.{key}] defines"
                 ));
+            }
+        }
+        for (key, list, sink) in [
+            ("output", &c.meeting.output, true),
+            ("input", &c.meeting.input, false),
+        ] {
+            for k in list {
+                let ok = c.device.get(k).is_some_and(|d| {
+                    !d.silent && !(if sink { &d.sink } else { &d.source }).is_empty()
+                });
+                if !ok {
+                    return Err(format!(
+                        "[meeting] {key} names `{k}`, which needs a [device.{k}] with a {} that is not silent",
+                        if sink { "sink" } else { "source" }
+                    ));
+                }
             }
         }
         for (i, r) in c.rules.iter().enumerate() {

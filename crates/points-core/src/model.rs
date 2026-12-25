@@ -171,6 +171,9 @@ pub struct Snapshot {
     /// The apps WirePlumber will start muted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub start_muted: Vec<StartMuted>,
+    /// A meeting is on air: Logbook records one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub meeting: bool,
 }
 
 impl Snapshot {
@@ -186,6 +189,9 @@ impl Snapshot {
     pub fn amber_reason(&self) -> Option<String> {
         if self.level != Level::Amber {
             return None;
+        }
+        if self.meeting && self.input().is_some_and(|i| i.muted) {
+            return Some("You're muted, and a meeting is on air".into());
         }
         let out = match self.output() {
             None => Some("No output device".to_string()),
@@ -258,6 +264,7 @@ pub struct World<'a> {
     pub log: &'a [LogLine],
     pub config_error: Option<String>,
     pub live: bool,
+    pub meeting: bool,
 }
 
 fn endpoint(w: &World, n: &Node, class: Class) -> Endpoint {
@@ -362,8 +369,11 @@ pub fn build(w: World) -> Snapshot {
     });
     let nowhere = nowhere(&mut apps, &outputs);
     let out = outputs.iter().find(|e| e.default);
+    let mic_muted = inputs.iter().any(|e| e.default && e.muted);
     let level = if !w.live {
         Level::Offline
+    } else if w.meeting && mic_muted {
+        Level::Amber
     } else {
         match out {
             None => Level::Amber,
@@ -383,6 +393,7 @@ pub fn build(w: World) -> Snapshot {
         log: w.log.to_vec(),
         config_error: w.config_error,
         live: w.live,
+        meeting: w.meeting,
         nowhere,
         start_muted: w
             .stored
@@ -548,6 +559,7 @@ mod tests {
             log: &[],
             config_error: None,
             live: true,
+            meeting: false,
         });
         let labels: Vec<&str> = s.outputs.iter().map(|e| e.label.as_str()).collect();
         assert_eq!(&labels[..3], &["Agents", "Arctis", "Desk"]);

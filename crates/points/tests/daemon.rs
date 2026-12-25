@@ -71,15 +71,22 @@ impl Desk {
 
     /// A desk whose `pw-dump` sends `batch` after the first dump.
     fn with(name: &str, batch: &str) -> Desk {
-        Desk::build(name, batch, &[])
+        Desk::build(name, batch, &[], CONFIG, &|_| {})
     }
 
-    /// A desk with WirePlumber state files (`name`, `text`) as well.
-    fn build(name: &str, batch: &str, wireplumber: &[(&str, &str)]) -> Desk {
+    /// A desk with WirePlumber state files (`name`, `text`), its own
+    /// config, and `before` run on its folder before the daemon starts.
+    fn build(
+        name: &str,
+        batch: &str,
+        wireplumber: &[(&str, &str)],
+        config: &str,
+        before: &dyn Fn(&Path),
+    ) -> Desk {
         let dir = std::env::temp_dir().join(format!("points-e2e-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bin = dir.join("bin");
-        for d in ["bin", "config", "state", "run", "xdg", "wp"] {
+        for d in ["bin", "config", "state", "run", "xdg", "wp", "peers"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
         for (file, text) in wireplumber {
@@ -117,7 +124,8 @@ impl Desk {
          exec sleep 30 ;;
 esac"#,
         );
-        std::fs::write(dir.join("config/config.toml"), CONFIG).unwrap();
+        std::fs::write(dir.join("config/config.toml"), config).unwrap();
+        before(&dir);
         let daemon = cmd(&dir).arg("daemon").spawn().unwrap();
         let d = Desk { dir, daemon };
         // Up, and the graph read.
@@ -171,6 +179,7 @@ fn cmd(dir: &Path) -> Command {
         .env("XDG_RUNTIME_DIR", dir.join("xdg"))
         .env("POINTS_NO_BOARD", "1")
         .env("POINTS_WIREPLUMBER_DIR", dir.join("wp"))
+        .env("POINTS_PEERS_DIR", dir.join("peers"))
         .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
         .env_remove("WAYLAND_DISPLAY");
     c
@@ -270,10 +279,74 @@ fn a_silent_sink_goes_behind_the_route_in_the_fallback_list() {
 default.configured.audio.sink=alsa_output.usb-Focusrite_Scarlett_Solo_4th_Gen_S1DJRNH66414D9-00.HiFi__Line1__sink
 default.configured.audio.sink.0=agents_mute
 ";
-    let d = Desk::build("fallback", "", &[("default-nodes", nodes)]);
+    let d = Desk::build("fallback", "", &[("default-nodes", nodes)], CONFIG, &|_| {});
     d.wait_for(|| d.run(&["why"]).contains("fallback list"));
     let why = d.run(&["why"]);
     assert!(why.contains("Agents was ahead of Arctis"), "{why}");
     // Through the Arctis (85) and back to the desk (83).
     d.wait_for(|| d.wpctl().contains("set-default 85\nset-default 83"));
+}
+
+#[test]
+fn a_meeting_on_air_moves_to_the_meeting_devices_and_back() {
+    let config = r#"
+[device.desk]
+name = "Desk"
+sink = ["alsa_output.usb-Focusrite_Scarlett_Solo_4th_Gen_*HiFi__Line1__sink"]
+[device.yeti-out]
+name = "Yeti jack"
+sink = ["alsa_output.usb-Blue_Microphones_Yeti_X*"]
+[route]
+output = ["desk"]
+[meeting]
+output = ["yeti-out"]
+timetable = false
+"#;
+    // Logbook: says a meeting records, then ends it by going away.
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let rx = std::sync::Mutex::new(Some(rx));
+    let d = Desk::build("meeting", "", &[], config, &|dir| {
+        // PipeWire follows the move to the Yeti's jack, as it would.
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../points-core/fixtures/pw-dump.json");
+        let yeti = "alsa_output.usb-Blue_Microphones_Yeti_X_2045SG003DV8_888-000313110306-00.analog-stereo";
+        let moved = format!(
+            r#"[{{"id": 40, "type": "PipeWire:Interface:Metadata", "props": {{"metadata.name": "default"}},
+  "metadata": [{{"subject": 0, "key": "default.audio.sink", "value": {{"name": "{yeti}"}}}},
+               {{"subject": 0, "key": "default.configured.audio.sink", "value": {{"name": "{yeti}"}}}}]}}]"#
+        );
+        std::fs::write(dir.join("moved.json"), moved).unwrap();
+        script(
+            &dir.join("bin/pw-dump"),
+            &format!(
+                "cat '{}'\nuntil grep -q 'set-default 72' '{log}' 2>/dev/null; do sleep 0.1; done\ncat '{}'\nexec sleep 30",
+                fixture.display(),
+                dir.join("moved.json").display(),
+                log = dir.join("wpctl.log").display()
+            ),
+        );
+        let sock = dir.join("peers/logbook.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let rx = rx.lock().unwrap().take().unwrap();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            let (mut s, _) = listener.accept().unwrap();
+            let mut first = String::new();
+            std::io::BufReader::new(s.try_clone().unwrap())
+                .read_line(&mut first)
+                .unwrap();
+            assert!(first.contains("subscribe"), "{first}");
+            s.write_all(b"{\"text\":\"00:01\",\"class\":[\"recording\",\"meeting\"]}\n")
+                .unwrap();
+            let _ = rx.recv();
+            drop(s);
+            let _ = std::fs::remove_file(&sock);
+        });
+    });
+    // The Yeti's headphone jack is node 72, the desk 83.
+    d.wait_for(|| d.wpctl().contains("set-default 72"));
+    assert!(d.run(&["why"]).contains("a meeting is on air"));
+    tx.send(()).unwrap();
+    d.wait_for(|| d.run(&["why"]).contains("the meeting is over"));
+    d.wait_for(|| d.wpctl().ends_with("set-default 83\n"));
 }
