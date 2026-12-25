@@ -1,17 +1,20 @@
 //! Muted workspaces: every app whose windows all sit on a muted workspace
-//! (10 by default, where agents launch games) plays muted, and plays again
-//! when a window moves to another workspace.
+//! (10 by default, where agents launch games) is held: sent to a silent
+//! device (the Agents sink) when the config has one, else muted. It plays
+//! again when a window moves to another workspace, and while you hold to
+//! listen (`points listen`, or the drawer's button on its row).
 //!
 //! A stream belongs to a window when the stream's process owns the window,
 //! or an ancestor running the same executable does (Chrome plays audio from
 //! a child of the process that owns its windows). A stream with no window
 //! yet is left alone until its window maps.
 //!
-//! WirePlumber remembers each app's mute and restores it on the app's next
-//! launch, so a game that quits while muted here would open muted anywhere
-//! next time. The [`Ledger`] records the apps Points muted, and Points
-//! unmutes them when they show up on a workspace that is not muted. It
-//! never touches a mute you set yourself.
+//! Sending a stream to the silent sink leaves nothing behind: WirePlumber
+//! does not remember a target set through metadata. Muting does: it gives
+//! the app's next stream the same mute, so a game that quit muted here
+//! would open muted anywhere next time. The [`Ledger`] records the apps
+//! Points muted, and Points unmutes them when they show up anywhere they
+//! are not held. It never touches a mute you set yourself.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -106,7 +109,7 @@ pub fn owner<'w>(
     None
 }
 
-/// The streams Points muted, and the apps whose stored mute is its own.
+/// The streams Points holds, and the apps whose stored mute is its own.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ledger {
     #[serde(skip)]
@@ -114,25 +117,43 @@ pub struct Ledger {
     pub apps: BTreeSet<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// How a muted workspace holds its apps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Hold {
+    /// `wpctl set-mute`, which WirePlumber remembers for the app.
+    Mute,
+    /// Sent to this silent sink (its `node.name`), which nothing remembers.
+    Send(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Stream {
     pub id: u32,
     pub app: String,
     pub pid: Option<u32>,
     pub muted: bool,
+    /// The `node.name` of the device it plays on.
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
     Mute { id: u32, app: String },
     Unmute { id: u32, app: String },
+    /// To the silent sink.
+    Send { id: u32, app: String, to: String },
+    /// Back to the default.
+    Return { id: u32, app: String },
 }
 
-/// What to mute and unmute now. Changes the ledger as it goes.
+/// What to hold and let go now. Changes the ledger as it goes. A stream in
+/// `listening` plays as if its workspace were not muted.
 pub fn reconcile(
     streams: &[Stream],
     windows: &Windows,
     muted: &BTreeSet<String>,
+    hold: &Hold,
+    listening: &BTreeSet<u32>,
     ledger: &mut Ledger,
     procs: &dyn Procs,
 ) -> Vec<Act> {
@@ -143,28 +164,54 @@ pub fn reconcile(
         let Some(spots) = s.pid.and_then(|pid| owner(pid, windows, procs)) else {
             continue;
         };
-        // A process with windows on several workspaces is muted only when
+        // A process with windows on several workspaces is held only when
         // every one of them is muted.
         let wants = !spots.is_empty()
+            && !listening.contains(&s.id)
             && spots
                 .iter()
                 .all(|keys| keys.iter().any(|k| muted.contains(k)));
-        if wants {
-            ledger.ours.insert(s.id);
-            if !s.muted {
-                ledger.apps.insert(s.app.clone());
-                acts.push(Act::Mute {
-                    id: s.id,
-                    app: s.app.clone(),
-                });
+        let (id, app) = (s.id, s.app.clone());
+        // A mute of ours (this run, or stored by WirePlumber from an
+        // earlier one) is lifted wherever the app plays, unless muting is
+        // how it is held here.
+        let ours_muted = s.muted && (ledger.ours.contains(&id) || ledger.apps.contains(&s.app));
+        match hold {
+            Hold::Mute if wants => {
+                ledger.ours.insert(id);
+                if !s.muted {
+                    ledger.apps.insert(app.clone());
+                    acts.push(Act::Mute { id, app });
+                }
             }
-        } else if s.muted && (ledger.ours.contains(&s.id) || ledger.apps.contains(&s.app)) {
-            ledger.ours.remove(&s.id);
-            ledger.apps.remove(&s.app);
-            acts.push(Act::Unmute {
-                id: s.id,
-                app: s.app.clone(),
-            });
+            Hold::Mute => {
+                if ours_muted {
+                    ledger.ours.remove(&id);
+                    ledger.apps.remove(&s.app);
+                    acts.push(Act::Unmute { id, app });
+                }
+            }
+            Hold::Send(sink) => {
+                if ours_muted {
+                    ledger.apps.remove(&s.app);
+                    acts.push(Act::Unmute {
+                        id,
+                        app: app.clone(),
+                    });
+                }
+                if wants {
+                    ledger.ours.insert(id);
+                    if s.target.as_deref() != Some(sink.as_str()) {
+                        acts.push(Act::Send {
+                            id,
+                            app,
+                            to: sink.clone(),
+                        });
+                    }
+                } else if ledger.ours.remove(&id) && s.target.as_deref() == Some(sink.as_str()) {
+                    acts.push(Act::Return { id, app });
+                }
+            }
         }
     }
     acts
@@ -210,7 +257,12 @@ mod tests {
             app: app.into(),
             pid: Some(pid),
             muted,
+            target: Some("desk".into()),
         }
+    }
+
+    fn none() -> BTreeSet<u32> {
+        BTreeSet::new()
     }
 
     #[test]
@@ -236,7 +288,7 @@ mod tests {
             stream(7, "Game", 400, false),
             stream(8, "Chrome", 301, false),
         ];
-        let acts = reconcile(&streams, &windows, &muted, &mut ledger, &p);
+        let acts = reconcile(&streams, &windows, &muted, &Hold::Mute, &none(), &mut ledger, &p);
         assert_eq!(
             acts,
             vec![Act::Mute {
@@ -250,10 +302,10 @@ mod tests {
             stream(7, "Game", 400, true),
             stream(8, "Chrome", 301, false),
         ];
-        assert!(reconcile(&streams, &windows, &muted, &mut ledger, &p).is_empty());
+        assert!(reconcile(&streams, &windows, &muted, &Hold::Mute, &none(), &mut ledger, &p).is_empty());
         // The window moves to 3: unmuted, and the stored mute forgotten.
         windows.insert(400, vec![ws(&["3"])]);
-        let acts = reconcile(&streams, &windows, &muted, &mut ledger, &p);
+        let acts = reconcile(&streams, &windows, &muted, &Hold::Mute, &none(), &mut ledger, &p);
         assert_eq!(
             acts,
             vec![Act::Unmute {
@@ -278,6 +330,8 @@ mod tests {
             &[stream(9, "Game", 400, true)],
             &windows,
             &muted,
+            &Hold::Mute,
+            &none(),
             &mut ledger,
             &p,
         );
@@ -300,7 +354,7 @@ mod tests {
             stream(8, "Chrome", 301, true),
             stream(9, "Other", 500, false),
         ];
-        assert!(reconcile(&streams, &windows, &muted, &mut ledger, &p).is_empty());
+        assert!(reconcile(&streams, &windows, &muted, &Hold::Mute, &none(), &mut ledger, &p).is_empty());
     }
 
     #[test]
@@ -314,10 +368,77 @@ mod tests {
                 &[stream(7, "Game", 400, false)],
                 &windows,
                 &muted,
+                &Hold::Mute,
+                &none(),
                 &mut ledger,
                 &p
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn sends_to_the_silent_sink_and_back() {
+        let p = procs();
+        let muted = ws(&["10"]);
+        let send = Hold::Send("agents_mute".into());
+        let mut ledger = Ledger::default();
+        let mut windows: Windows = [(400, vec![ws(&["10"])])].into();
+        let game = stream(7, "Game", 400, false);
+        let acts = reconcile(&[game.clone()], &windows, &muted, &send, &none(), &mut ledger, &p);
+        assert_eq!(
+            acts,
+            vec![Act::Send {
+                id: 7,
+                app: "Game".into(),
+                to: "agents_mute".into()
+            }]
+        );
+        assert!(ledger.apps.is_empty(), "nothing stored, nothing owed");
+        let there = Stream {
+            target: Some("agents_mute".into()),
+            ..game.clone()
+        };
+        assert!(reconcile(&[there.clone()], &windows, &muted, &send, &none(), &mut ledger, &p).is_empty());
+        // Held to listen: back to the default, then to Agents on release.
+        let hold: BTreeSet<u32> = [7].into();
+        let acts = reconcile(&[there.clone()], &windows, &muted, &send, &hold, &mut ledger, &p);
+        assert_eq!(acts, vec![Act::Return { id: 7, app: "Game".into() }]);
+        assert!(reconcile(&[game.clone()], &windows, &muted, &send, &hold, &mut ledger, &p).is_empty());
+        let acts = reconcile(&[game.clone()], &windows, &muted, &send, &none(), &mut ledger, &p);
+        assert!(matches!(acts[..], [Act::Send { id: 7, .. }]));
+        // The window moves to 3: back to the default.
+        windows.insert(400, vec![ws(&["3"])]);
+        let acts = reconcile(&[there], &windows, &muted, &send, &none(), &mut ledger, &p);
+        assert_eq!(acts, vec![Act::Return { id: 7, app: "Game".into() }]);
+    }
+
+    #[test]
+    fn an_old_stored_mute_is_lifted_when_sending() {
+        let p = procs();
+        let muted = ws(&["10"]);
+        let send = Hold::Send("agents_mute".into());
+        let mut ledger = Ledger {
+            ours: BTreeSet::new(),
+            apps: ["Game".to_string()].into(),
+        };
+        let windows: Windows = [(400, vec![ws(&["10"])])].into();
+        let acts = reconcile(
+            &[stream(9, "Game", 400, true)],
+            &windows,
+            &muted,
+            &send,
+            &none(),
+            &mut ledger,
+            &p,
+        );
+        assert_eq!(
+            acts,
+            vec![
+                Act::Unmute { id: 9, app: "Game".into() },
+                Act::Send { id: 9, app: "Game".into(), to: "agents_mute".into() }
+            ]
+        );
+        assert!(ledger.apps.is_empty());
     }
 }

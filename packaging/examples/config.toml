@@ -47,6 +47,8 @@ every = 10                       # seconds between fallback probes (10 at least)
 
 [workspaces]
 muted = ["10"]                   # `points mute-workspace` changes the live set
+to = ""                          # where their apps go: a device key, "mute",
+                                 # or empty for the first silent device
 
 [volume]
 step = 5                         # percent per key

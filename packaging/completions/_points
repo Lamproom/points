@@ -12,6 +12,7 @@ _points() {
         'next:switch to the next device that is on'
         'mute-workspace:mute or unmute the apps on a workspace'
         'move:send one app to another device'
+        'listen:hold to listen to held apps'
         'ls:outputs, inputs and apps'
         'why:the route log'
         'status:the daemon and the lamp'
@@ -29,6 +30,7 @@ _points() {
         mute) _arguments '--input[the mic]' '--quiet[no pop-up]' '1:state:(on off toggle)' ;;
         pick|next) _arguments '--input[the mic]' ;;
         move) _arguments 'default' ;;
+        listen) _arguments 'on' 'off' ;;
         ls|status|why) _arguments '--json[JSON output]' ;;
     esac
 }

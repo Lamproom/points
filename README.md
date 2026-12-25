@@ -59,11 +59,13 @@ replaces all four.
 - **Its own volume pop-up.** The volume keys go to Points, and the pop-up
   names the device that changed, so +5 on the headset never lands on the
   speakers by surprise. Switching outputs shows the same pop-up, with why.
-- **Workspace mutes that don't stick.** Apps whose windows are all on a
-  muted workspace (10 by default) play muted. WirePlumber remembers mutes
-  and replays them on the next launch, so Points keeps a list of the apps it
-  muted and lifts their mute when they open anywhere else. It never touches a
-  mute you set yourself.
+- **Workspace holds that don't stick.** Apps whose windows are all on a
+  muted workspace (10 by default) are sent to the silent Agents sink, and
+  come back when a window moves elsewhere. Hold a key (`points listen on` on
+  press, `off` on release) or the drawer's hold-to-listen chip to hear them
+  for a moment. Without a silent device they are muted instead; WirePlumber
+  remembers mutes, so Points lifts the ones it set when the app opens
+  anywhere else, and never touches a mute you set yourself.
 - **A route log that says why.** Every change of output, input or mute is
   written down with its reason; `points why` prints the last ones.
 
@@ -92,6 +94,7 @@ points pick [NAME] [--input]      make a device the default by any part of its n
 points next [--input]             switch to the next device that is on
 points mute-workspace [WS]        mute or unmute a workspace's apps (the focused one)
 points move APP [DEVICE|default]  send one app to another output (or input), remembered for its next stream
+points listen [on|off] [APP]      play held apps (a muted workspace's) on the real output while held: bind on to a key's press and off to its release
 points ls [--json]                outputs, inputs and the apps playing
 points why [N] [--json]           the route log
 points status [--json]            the daemon, the lamp and the headset's source

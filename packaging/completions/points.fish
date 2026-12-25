@@ -1,5 +1,5 @@
 # fish completion for points
-set -l cmds toggle show hide vol mute pick next mute-workspace move ls why status bar daemon restart
+set -l cmds toggle show hide vol mute pick next mute-workspace move listen ls why status bar daemon restart
 complete -c points -f
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a toggle -d 'open or close the drawer'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a show -d 'open the drawer'
@@ -10,6 +10,7 @@ complete -c points -n "not __fish_seen_subcommand_from $cmds" -a pick -d 'make a
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a next -d 'the next device that is on'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a mute-workspace -d 'mute a workspace'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a move -d 'send one app to another device'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a listen -d 'hold to listen to held apps'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a ls -d 'outputs, inputs and apps'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a why -d 'the route log'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a status -d 'the daemon and the lamp'
@@ -22,3 +23,5 @@ complete -c points -n "__fish_seen_subcommand_from vol mute pick next" -l input 
 complete -c points -n "__fish_seen_subcommand_from vol mute" -l quiet -d 'no pop-up'
 complete -c points -n "__fish_seen_subcommand_from ls status why" -l json -d 'JSON output'
 complete -c points -n "__fish_seen_subcommand_from move" -a default
+complete -c points -n "__fish_seen_subcommand_from listen" -a on
+complete -c points -n "__fish_seen_subcommand_from listen" -a off

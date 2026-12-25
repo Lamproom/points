@@ -54,6 +54,14 @@ pub struct State {
     /// Workspace mutes sent but not yet seen in the graph, so the next
     /// change does not send (and log) them again.
     sent_mutes: BTreeMap<u32, (bool, Instant)>,
+    /// Stream targets sent but not yet seen in the graph: the device's
+    /// `node.name`, or `None` for the default.
+    sent_targets: BTreeMap<u32, (Option<String>, Instant)>,
+    /// Held streams playing for now because you hold to listen.
+    listening: BTreeSet<u32>,
+    /// Streams let go or sent back because of listening, so that is
+    /// logged once by the request, not per stream.
+    quiet: BTreeSet<u32>,
     bars: Vec<Sub>,
     boards: Vec<Sub>,
     /// A show the drawer has not received yet because it is still starting.
@@ -135,6 +143,7 @@ fn snapshot(st: &State) -> Snapshot {
         present: &st.present,
         windows: &st.windows,
         ledger: &st.ledger,
+        listening: &st.listening,
         muted: &st.muted,
         procs: &wsmute::Proc,
         picks: &st.picks,
@@ -268,7 +277,7 @@ fn follow_picks(d: &Shared, st: &mut State) {
     st.seen.retain(|id| live.contains(id));
     let mut moves = vec![];
     for id in &live {
-        if !st.seen.insert(*id) {
+        if !st.seen.insert(*id) || st.ledger.ours.contains(id) {
             continue;
         }
         let n = &st.graph.nodes[id];
@@ -300,34 +309,66 @@ fn follow_picks(d: &Shared, st: &mut State) {
     }
 }
 
+/// How muted workspaces hold their apps now: sent to the silent sink when
+/// the config has one and it is in the graph, else muted.
+fn hold(st: &State) -> wsmute::Hold {
+    st.cfg
+        .workspaces
+        .sink_key(&st.cfg)
+        .and_then(|k| route::node_of(&st.cfg, &st.graph, k, Class::Sink))
+        .map(|n| wsmute::Hold::Send(n.name.clone()))
+        .unwrap_or(wsmute::Hold::Mute)
+}
+
 fn mute_workspaces(d: &Shared, st: &mut State) {
-    let sent = &mut st.sent_mutes;
-    sent.retain(|_, (_, at)| at.elapsed() < Duration::from_millis(1500));
+    let fresh = |at: &Instant| at.elapsed() < Duration::from_millis(1500);
+    st.sent_mutes.retain(|_, (_, at)| fresh(at));
+    st.sent_targets.retain(|_, (_, at)| fresh(at));
+    let hold = hold(st);
     let streams: Vec<wsmute::Stream> = st
         .graph
         .of(Class::Playback)
         .map(|n| {
             let muted = st.graph.level(n).is_some_and(|l| l.mute);
+            let target = st.graph.target(n).map(|t| t.name.clone());
             wsmute::Stream {
                 id: n.id,
                 app: n.app_name().to_string(),
                 pid: st.graph.stream_pid(n),
                 // What was just sent, until PipeWire says it happened.
-                muted: match sent.get(&n.id) {
+                muted: match st.sent_mutes.get(&n.id) {
                     Some((want, _)) if *want != muted => *want,
                     _ => muted,
+                },
+                target: match st.sent_targets.get(&n.id) {
+                    Some((Some(to), _)) => Some(to.clone()),
+                    // Sent back: wherever it is, it is not held there.
+                    Some((None, _)) => None,
+                    None => target,
                 },
             }
         })
         .collect();
+    let live: BTreeSet<u32> = streams.iter().map(|s| s.id).collect();
+    st.listening.retain(|id| live.contains(id));
+    st.quiet.retain(|id| live.contains(id));
     let apps_before = st.ledger.apps.clone();
     let acts = wsmute::reconcile(
         &streams,
         &st.windows,
         &st.muted,
+        &hold,
+        &st.listening,
         &mut st.ledger,
         &wsmute::Proc,
     );
+    let sink_label = match &hold {
+        wsmute::Hold::Send(name) => {
+            let key = st.cfg.device_for(name, true);
+            route::short(&st.cfg, key, st.graph.by_name(Class::Sink, name))
+        }
+        wsmute::Hold::Mute => String::new(),
+    };
     for a in acts {
         match a {
             wsmute::Act::Mute { id, app } => {
@@ -337,14 +378,72 @@ fn mute_workspaces(d: &Shared, st: &mut State) {
             }
             wsmute::Act::Unmute { id, app } => {
                 st.sent_mutes.insert(id, (false, Instant::now()));
-                log(st, "mute", &app, "unmuted: off the muted workspace");
+                log(st, "mute", &app, "unmuted: Points muted it before");
                 exec(d, Cmd::Mute(id, false), &format!("unmuting {app}"));
+            }
+            wsmute::Act::Send { id, app, to } => {
+                st.sent_targets.insert(id, (Some(to.clone()), Instant::now()));
+                if !st.quiet.remove(&id) {
+                    log(
+                        st,
+                        "ws",
+                        &app,
+                        &format!("sent to {sink_label}: on a muted workspace"),
+                    );
+                }
+                exec(d, Cmd::Target(id, Some(to)), &format!("holding {app}"));
+            }
+            wsmute::Act::Return { id, app } => {
+                st.sent_targets.insert(id, (None, Instant::now()));
+                if st.listening.contains(&id) {
+                    st.quiet.insert(id);
+                } else {
+                    log(st, "ws", &app, "back to the default: off the muted workspace");
+                }
+                // Back where you sent the app, else to the default.
+                let to = st.picks.get(&app).cloned();
+                exec(d, Cmd::Target(id, to), &format!("letting {app} go"));
             }
         }
     }
     if st.ledger.apps != apps_before {
         save_state(st);
     }
+}
+
+/// Plays held apps on the real output while you hold to listen.
+fn listen(d: &Shared, app: Option<&str>, on: bool) -> Reply {
+    let mut st = d.lock();
+    let snap = snapshot(&st);
+    let ids: Vec<(u32, String)> = match app {
+        Some(q) => match model::find_app(&snap.apps, q) {
+            Some(a) => vec![(a.id, a.app.clone())],
+            None => return Reply::err(format!("no app matches `{q}`")),
+        },
+        None => snap
+            .apps
+            .iter()
+            .filter(|a| a.held || a.listening)
+            .map(|a| (a.id, a.app.clone()))
+            .collect(),
+    };
+    if on && ids.is_empty() {
+        return Reply::said("nothing is held");
+    }
+    let names: Vec<String> = ids.iter().map(|(_, n)| n.clone()).collect();
+    for (id, _) in &ids {
+        if on {
+            st.listening.insert(*id);
+        } else {
+            st.listening.remove(id);
+        }
+    }
+    react(d, &mut st);
+    Reply::said(format!(
+        "{} {}",
+        names.join(", "),
+        if on { "plays for now" } else { "held again" }
+    ))
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
@@ -857,6 +956,7 @@ fn handle(d: Shared, stream: Stream) {
             Request::Pick { input, name } => pick(&d, input, &name),
             Request::Cycle { input } => cycle(&d, input),
             Request::Move { app, to } => move_stream(&d, &app, to.as_deref()),
+            Request::Listen { app, on } => listen(&d, app.as_deref(), on),
             Request::MuteWorkspace { workspace } => mute_workspace(&d, workspace),
         };
         if !send_line(
@@ -1031,6 +1131,9 @@ pub fn run() -> Result<i32> {
             moved: BTreeMap::new(),
             pending: BTreeMap::new(),
             sent_mutes: BTreeMap::new(),
+            sent_targets: BTreeMap::new(),
+            listening: BTreeSet::new(),
+            quiet: BTreeSet::new(),
             bars: vec![],
             boards: vec![],
             pending_event: None,

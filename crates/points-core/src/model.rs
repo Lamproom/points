@@ -82,8 +82,12 @@ pub struct App {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<f64>,
     pub muted: bool,
-    /// Muted because its windows are on a muted workspace.
+    /// Held because its windows are on a muted workspace: sent to the
+    /// silent sink, or muted.
     pub held: bool,
+    /// Held, and playing for now because you hold to listen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub listening: bool,
     pub capture: bool,
     /// The short name of where it plays (or records from).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -188,6 +192,7 @@ pub struct World<'a> {
     pub present: &'a Present,
     pub windows: &'a Windows,
     pub ledger: &'a Ledger,
+    pub listening: &'a BTreeSet<u32>,
     pub muted: &'a BTreeSet<String>,
     pub procs: &'a dyn Procs,
     /// Apps sent to a device, by app name: the device's `node.name`.
@@ -267,6 +272,7 @@ pub fn build(w: World) -> Snapshot {
                 volume: level.as_ref().and_then(|l| l.volume()),
                 muted: level.is_some_and(|l| l.mute),
                 held: w.ledger.ours.contains(&n.id),
+                listening: w.listening.contains(&n.id),
                 capture,
                 target,
                 running: n.state == "running",
@@ -347,6 +353,7 @@ mod tests {
             present: &present,
             windows: &Windows::new(),
             ledger: &Ledger::default(),
+            listening: &BTreeSet::new(),
             muted: &["10".to_string()].into(),
             procs: &NoProcs,
             picks: &BTreeMap::new(),

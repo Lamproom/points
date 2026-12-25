@@ -147,6 +147,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<String>,
     },
+    /// Plays held apps (on a muted workspace) on the real output while
+    /// `on`: one app by id or name, or every held one. A key bound to
+    /// press and release, or the drawer's button, holds it.
+    Listen {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
+        on: bool,
+    },
     /// Mutes or unmutes a workspace's apps; `null` is the focused one.
     MuteWorkspace {
         #[serde(default)]

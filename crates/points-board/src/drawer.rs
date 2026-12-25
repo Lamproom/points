@@ -143,6 +143,8 @@ struct Row {
     mute: gtk::Button,
     /// Where an app plays, and a menu of the other devices to send it to.
     device: Option<gtk::MenuButton>,
+    /// On a held app: plays it on the real output while pressed.
+    listen: Option<gtk::Button>,
     scale: gtk::Scale,
     /// When the user last moved this slider.
     slid: Rc<Cell<Option<Instant>>>,
@@ -628,10 +630,14 @@ impl Board {
         mute.set_focus_on_click(false);
         mute.set_valign(gtk::Align::Center);
         let device = app.then(|| self.device_chip(id));
+        let listen = app.then(|| self.listen_chip(id));
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         top.append(&icon);
         top.append(&name_l);
         top.append(&aside);
+        if let Some(chip) = &listen {
+            top.append(chip);
+        }
         if let Some(chip) = &device {
             top.append(chip);
         }
@@ -659,6 +665,7 @@ impl Board {
             value,
             mute,
             device,
+            listen,
             scale,
             slid: Rc::new(Cell::new(None)),
             updating: Rc::new(Cell::new(false)),
@@ -762,6 +769,37 @@ impl Board {
         chip
     }
 
+    /// The hold-to-listen chip on a held app's row: the app plays on the
+    /// real output while the pointer holds it down.
+    fn listen_chip(self: &Rc<Self>, id: u32) -> gtk::Button {
+        let chip = gtk::Button::with_label("hold to listen");
+        chip.add_css_class("flat-chip");
+        chip.add_css_class("listen");
+        chip.set_focus_on_click(false);
+        chip.set_valign(gtk::Align::Center);
+        chip.set_visible(false);
+        describe(&chip, "Hold to hear this app on the real output");
+        let press = gtk::GestureClick::new();
+        press.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let tx = self.tx.clone();
+        let set = move |on: bool| {
+            send_with(
+                &tx,
+                Request::Listen {
+                    app: Some(id.to_string()),
+                    on,
+                },
+            )
+        };
+        let on = set.clone();
+        press.connect_pressed(move |_, _, _, _| on(true));
+        let off = set.clone();
+        press.connect_released(move |_, _, _, _| off(false));
+        press.connect_cancel(move |_, _| set(false));
+        chip.add_controller(press);
+        chip
+    }
+
     /// Sends a slider's value once it settles for a moment.
     fn slide(self: &Rc<Self>, id: u32, v: f64) {
         if let Some(t) = self.slides.borrow_mut().remove(&id) {
@@ -847,10 +885,19 @@ impl Board {
         r.aside.set_label(&aside.join(" \u{b7} "));
         set_class(&r.root, "held", a.held);
         set_class(&r.root, "idle-stream", !a.running);
+        if let Some(chip) = &r.listen {
+            chip.set_visible(a.held || a.listening);
+            chip.set_label(if a.listening { "listening" } else { "hold to listen" });
+            set_class(chip, "active", a.listening);
+        }
         describe(
             &r.root,
             &if a.held {
-                format!("{} is muted: its windows are on a muted workspace", a.app)
+                format!(
+                    "{} is held: its windows are on a muted workspace ({})",
+                    a.app,
+                    a.target.as_deref().unwrap_or("muted")
+                )
             } else {
                 a.app.clone()
             },

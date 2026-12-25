@@ -86,15 +86,34 @@ impl Default for PresenceConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorkspacesConfig {
-    /// Workspaces (id or name) whose apps start muted. `points
+    /// Workspaces (id or name) whose apps play to nowhere. `points
     /// mute-workspace` changes the live set, which is kept across restarts.
     pub muted: Vec<String>,
+    /// Where their apps go: a device key (the Agents sink), `mute` to mute
+    /// them instead, or empty for the first `silent` device, else muting.
+    pub to: String,
 }
 
 impl Default for WorkspacesConfig {
     fn default() -> Self {
         WorkspacesConfig {
             muted: vec!["10".into()],
+            to: String::new(),
+        }
+    }
+}
+
+impl WorkspacesConfig {
+    /// The device key held apps are sent to, or `None` to mute them.
+    pub fn sink_key<'c>(&'c self, cfg: &'c Config) -> Option<&'c str> {
+        match self.to.as_str() {
+            "mute" => None,
+            "" => cfg
+                .device
+                .iter()
+                .find(|(_, d)| d.silent && !d.sink.is_empty())
+                .map(|(k, _)| k.as_str()),
+            key => Some(key),
         }
     }
 }
@@ -237,6 +256,12 @@ impl Config {
                 ));
             }
         }
+        let to = c.workspaces.to.as_str();
+        if !to.is_empty() && to != "mute" && c.device.get(to).is_none_or(|d| d.sink.is_empty()) {
+            return Err(format!(
+                "[workspaces] to = `{to}` needs a [device.{to}] with a sink, or `mute`"
+            ));
+        }
         for key in &c.route.output {
             if c.device[key].silent {
                 return Err(format!(
@@ -296,6 +321,14 @@ mod tests {
             .contains("silent")
         );
         assert!(Config::parse("[device.a]\nsnk = []").is_err());
+        assert!(Config::parse("[workspaces]\nto = \"nope\"").is_err());
+        let c = Config::parse("[device.agents]\nsink = [\"agents_mute\"]\nsilent = true").unwrap();
+        assert_eq!(c.workspaces.sink_key(&c), Some("agents"));
+        let c = Config::parse(
+            "[device.agents]\nsink = [\"agents_mute\"]\nsilent = true\n[workspaces]\nto = \"mute\"",
+        )
+        .unwrap();
+        assert_eq!(c.workspaces.sink_key(&c), None);
         let c = Config::parse(
             "[device.arctis]\nname = \"Arctis\"\nsink = [\"alsa_output.usb-Steel*\"]\npresent = \"headset\"\ncoupler = \"arctis\"\n[route]\noutput = [\"arctis\"]\n[presence]\nevery = 2",
         )

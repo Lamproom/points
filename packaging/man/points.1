@@ -38,6 +38,9 @@ Mute or unmute the apps on a workspace, the focused one by default.
 .BR move " \fIAPP\fR [\fIDEVICE\fR|default]"
 Send one app's stream to another output (or, for an app that records, input), by any part of their names or ids. Points remembers it and sends the app's next stream there too; \fBdefault\fR lets it follow the default again.
 .TP
+.BR listen " [on|off] [\fIAPP\fR]"
+Play the apps held on a muted workspace (or one of them) on the real output: \fBon\fR when a key is pressed, \fBoff\fR when it is released. The drawer's hold-to-listen button on a held app does the same.
+.TP
 .BR ls " [" \-\-json ]
 Outputs, inputs and the apps playing.
 .TP

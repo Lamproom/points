@@ -91,16 +91,31 @@ seconds. Every move is logged and shows the pop-up with its reason.
 
 A `silent` device can never be in `route.output`: the config is refused.
 
-## Workspace mutes
+## Workspace holds
 
 `wsmute::reconcile` runs on every change. A playback stream belongs to a
 window when its process owns the window, or an ancestor running the same
 executable does. A stream whose windows are all on a muted workspace (by id
-or name) is muted with `wpctl set-mute <id> 1`, and its app joins the
-ledger. A stream that is muted while its windows are elsewhere is unmuted
-when Points muted it (this run) or its app is in the ledger (WirePlumber
-replayed a mute Points set). A stream with no window is left alone, and so
-is a mute you set yourself.
+or name) is held:
+
+- With a silent device (`[workspaces] to`, by default the first `silent`
+  device that has a sink, and its node is in the graph) it is sent there
+  (`target.object`, as in Moving one app), and sent back to the default, or
+  to the device you sent the app to, when a window is elsewhere. WirePlumber
+  does not remember such a target, so nothing is owed afterwards.
+- Otherwise (`to = "mute"`, or no silent device) it is muted with
+  `wpctl set-mute <id> 1` and its app joins the ledger. A stream that is
+  muted while its windows are elsewhere is unmuted when Points muted it
+  (this run) or its app is in the ledger (WirePlumber replayed a mute
+  Points set). When sending, a ledger app's mute is lifted wherever it
+  plays.
+
+A stream with no window is left alone, and so is a mute you set yourself.
+
+**Hold to listen.** `points listen on [APP]` plays every held app (or one)
+on the real output until `points listen off`: bind them to a key's press
+and release. The drawer's "hold to listen" chip on a held app's row does
+the same while the pointer holds it. The request logs nothing per stream.
 
 The muted workspaces start from `workspaces.muted`; `points mute-workspace`
 changes them. Both they and the ledger's apps are kept in
@@ -142,7 +157,7 @@ Requests (`cmd`): `ping`, `snapshot`, `subscribe` (`kind`: `bar` or
 `board`), `toggle` and `show` (`anchor`, `session`, `view`), `hide`,
 `volume` (`target`, `change`, `osd`), `mute` (`target`, `on`, `osd`),
 `pick` (`input`, `name`), `cycle` (`input`), `move` (`app`, `to`),
-`mute_workspace` (`workspace`), `quit`.
+`listen` (`app`, `on`), `mute_workspace` (`workspace`), `quit`.
 
 A `target` is `{"kind": "output"}`, `{"kind": "input"}` or
 `{"kind": "node", "id": N}`; a `change` is `{"kind": "step", "by": 5}` or

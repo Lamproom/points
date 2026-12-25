@@ -27,6 +27,9 @@ Usage:
                                     (the focused one by default)
   points move APP [DEVICE|default]  send one app to another output (or input),
                                     remembered for its next stream
+  points listen [on|off] [APP]      play held apps (a muted workspace's) on the
+                                    real output while held: bind on to a key's
+                                    press and off to its release
   points ls [--json]                outputs, inputs and the apps playing
   points why [N] [--json]           the route log: what moved, and why
   points status [--json]            the daemon, the lamp and the headset's source
@@ -121,6 +124,18 @@ pub fn run(args: &[String]) -> Result<i32> {
             said(&Request::Move {
                 app: app.clone(),
                 to: (!to.is_empty()).then_some(to),
+            })
+        }
+        Some("listen") => {
+            let w = words(rest, &[]);
+            let (on, app) = match w.first().map(String::as_str) {
+                Some("on") => (true, w.get(1)),
+                Some("off") => (false, w.get(1)),
+                _ => (true, w.first()),
+            };
+            said(&Request::Listen {
+                app: app.cloned(),
+                on,
             })
         }
         Some("mute-workspace") => said(&Request::MuteWorkspace {
@@ -282,8 +297,10 @@ fn ls(json: bool) -> Result<i32> {
                 Some(p) => format!("{target} (sent to {p})"),
                 None => target,
             };
-            let muted = if a.held {
-                " (muted: workspace)"
+            let muted = if a.listening {
+                " (held: listening)"
+            } else if a.held {
+                " (held: muted workspace)"
             } else if a.muted {
                 " (muted)"
             } else {
@@ -651,6 +668,9 @@ mod tests {
             "mute-workspace",
             "move",
             "default",
+            "listen",
+            "on",
+            "off",
             "ls",
             "why",
             "status",
