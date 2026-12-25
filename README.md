@@ -98,6 +98,7 @@ points listen [on|off] [APP]      play held apps (a muted workspace's) on the re
 points rules [test]               the [[rule]]s; test replays them against what plays now and the apps in the log
 points muted [--json]             the apps WirePlumber will start muted
 points unmute APP                 let an app start unmuted again: clears the mute WirePlumber stored for it
+points probe [NAME]               a short tone on each output in turn (or the one named), to find a device by ear
 points ls [--json]                outputs, inputs and the apps playing
 points why [N] [--json]           the route log
 points status [--json]            the daemon, the lamp and the headset's source

@@ -3,7 +3,7 @@ _points() {
     local cur prev cmds
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    cmds="toggle show hide vol mute pick next mute-workspace move listen rules muted unmute ls why status bar daemon restart --version --help"
+    cmds="toggle show hide vol mute pick next mute-workspace move listen rules muted unmute probe ls why status bar daemon restart --version --help"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=($(compgen -W "$cmds" -- "$cur"))
         return

@@ -35,6 +35,8 @@ Usage:
   points muted [--json]             the apps WirePlumber will start muted
   points unmute APP                 let an app start unmuted again: clears the
                                     mute WirePlumber stored for it
+  points probe [NAME]               a short tone on each output in turn (or the
+                                    one named), to find a device by ear
   points ls [--json]                outputs, inputs and the apps playing
   points why [N] [--json]           the route log: what moved, and why
   points status [--json]            the daemon, the lamp and the headset's source
@@ -147,6 +149,7 @@ pub fn run(args: &[String]) -> Result<i32> {
             workspace: words(rest, &[]).first().cloned(),
         }),
         Some("rules") => rules(rest),
+        Some("probe") => probe(&words(rest, &[]).join(" ")),
         Some("muted") => muted(flag(rest, "--json")),
         Some("unmute") => {
             let app = words(rest, &[]).join(" ");
@@ -322,6 +325,134 @@ fn ls(json: bool) -> Result<i32> {
             };
             writeln!(out, "    {:>4}  {} {vol}{muted}{target}{ws}", a.id, a.app)?;
         }
+    }
+    Ok(0)
+}
+
+/// A tone as a WAV: 48 kHz, 16-bit stereo, `secs` long at `hz`, quiet
+/// (a quarter of full scale) with 20 ms fades so it does not click.
+fn tone(hz: f64, secs: f64) -> Vec<u8> {
+    let rate = 48_000u32;
+    let n = (secs * rate as f64) as u32;
+    let fade = (0.02 * rate as f64) as u32;
+    let data_len = n * 4;
+    let mut w = Vec::with_capacity(44 + data_len as usize);
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + data_len).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&2u16.to_le_bytes());
+    w.extend_from_slice(&rate.to_le_bytes());
+    w.extend_from_slice(&(rate * 4).to_le_bytes());
+    w.extend_from_slice(&4u16.to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&data_len.to_le_bytes());
+    for i in 0..n {
+        let env = (i.min(n - i) as f64 / fade as f64).min(1.0);
+        let v = (std::f64::consts::TAU * hz * i as f64 / rate as f64).sin() * 0.25 * env;
+        let sample = (v * i16::MAX as f64) as i16;
+        w.extend_from_slice(&sample.to_le_bytes());
+        w.extend_from_slice(&sample.to_le_bytes());
+    }
+    w
+}
+
+/// Plays a WAV on one output (by `node.name`), at most 5 seconds.
+fn play_on(node: &str, wav: &std::path::Path) -> Result<()> {
+    let mut child = std::process::Command::new("pw-play")
+        .args(["--target", node])
+        .args(["-P", "{ application.name=\"Points probe\" }"])
+        .arg(wav)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| anyhow!("cannot run pw-play: {e}"))?;
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            if status.success() {
+                return Ok(());
+            }
+            return Err(anyhow!("pw-play failed ({status})"));
+        }
+        if std::time::Instant::now() > end {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(anyhow!("pw-play did not finish"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `points probe [NAME]`: a short tone on each output in turn (or the one
+/// named), asking which one you heard. Silent devices, and ones known off
+/// or asleep, are skipped.
+fn probe(name: &str) -> Result<i32> {
+    let s = snapshot()?;
+    let list: Vec<&Endpoint> = if name.is_empty() {
+        s.outputs
+            .iter()
+            .filter(|e| !e.silent && e.present != Some(false) && !e.asleep)
+            .collect()
+    } else {
+        let e = points_core::model::find(&s.outputs, name)
+            .ok_or_else(|| anyhow!("no output matches `{name}`"))?;
+        if e.silent {
+            return Err(anyhow!("{} is silent: there is nothing to hear", e.label));
+        }
+        vec![e]
+    };
+    if list.is_empty() {
+        return Err(anyhow!("no output to probe"));
+    }
+    let dir = paths::runtime_dir();
+    let _ = paths::private_dir(&dir);
+    let ask = unsafe { libc::isatty(0) == 1 };
+    let mut out = std::io::stdout().lock();
+    for (i, e) in list.iter().enumerate() {
+        // A different pitch per device, rising: A4, C#5, F5...
+        let hz = 440.0 * 2f64.powf(4.0 * i as f64 / 12.0);
+        let wav = dir.join(format!("probe-{}.wav", std::process::id()));
+        std::fs::write(&wav, tone(hz, 0.6))?;
+        loop {
+            write!(out, "{}/{} {} ({}): ", i + 1, list.len(), e.label, e.description)?;
+            out.flush()?;
+            let played = play_on(&e.name, &wav);
+            if let Err(err) = &played {
+                writeln!(out, "{err:#}")?;
+                break;
+            }
+            if !ask {
+                writeln!(out, "played")?;
+                std::thread::sleep(Duration::from_millis(400));
+                break;
+            }
+            write!(out, "heard it? [y]es, [n]o, [r]epeat, [q]uit ")?;
+            out.flush()?;
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            match answer.trim().to_lowercase().as_str() {
+                "y" | "yes" => {
+                    let _ = std::fs::remove_file(&wav);
+                    writeln!(out, "That was {} ({}, id {}).", e.label, e.name, e.id)?;
+                    return Ok(0);
+                }
+                "r" | "repeat" => continue,
+                "q" | "quit" => {
+                    let _ = std::fs::remove_file(&wav);
+                    return Ok(1);
+                }
+                _ => break,
+            }
+        }
+        let _ = std::fs::remove_file(&wav);
+    }
+    if ask {
+        writeln!(out, "None of them. `points ls` lists every output; check the cables and the volume.")?;
+        return Ok(1);
     }
     Ok(0)
 }
@@ -829,6 +960,7 @@ mod tests {
             "muted",
             "--json",
             "unmute",
+            "probe",
             "ls",
             "why",
             "status",

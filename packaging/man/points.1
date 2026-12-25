@@ -50,6 +50,9 @@ The apps WirePlumber will start muted (its stored mute), and who muted them when
 .BR unmute " \fIAPP\fR"
 Clear the mute WirePlumber stored for an app, so its next stream starts unmuted, and unmute it where it plays now. Points plays a silent stream under the app's name, unmutes it and stops it, since WirePlumber keeps its state in memory.
 .TP
+.BR probe " [\fINAME\fR]"
+Play a short, quiet tone on each output in turn, a different pitch each, and ask which one you heard; or play it on the output named. Silent devices, and ones known off or asleep, are skipped. Without a terminal it plays each and prints them.
+.TP
 .BR ls " [" \-\-json ]
 Outputs, inputs and the apps playing.
 .TP

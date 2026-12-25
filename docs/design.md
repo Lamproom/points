@@ -204,6 +204,16 @@ Turning a muted device up unmutes it. A volume set but not yet seen in the
 graph is used for the next step for 1.5 seconds, so a held key does not
 repeat itself.
 
+## Probe
+
+`points probe` finds a device by ear: it plays a short tone (0.6 s, a
+quarter of full scale, 20 ms fades, a rising pitch per device) with
+`pw-play --target <node.name>` on each output in turn, skipping silent
+ones and ones known off or asleep, and asks after each whether you heard
+it; `y` names the device. `points probe NAME` plays it on that one only
+(never on a silent one). Without a terminal it plays each and prints them.
+It runs in the CLI from a snapshot, so the daemon only lists the outputs.
+
 ## Socket protocol
 
 Newline-delimited JSON, one request per line, the same shapes as the other

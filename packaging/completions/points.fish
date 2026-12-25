@@ -1,5 +1,5 @@
 # fish completion for points
-set -l cmds toggle show hide vol mute pick next mute-workspace move listen rules muted unmute ls why status bar daemon restart
+set -l cmds toggle show hide vol mute pick next mute-workspace move listen rules muted unmute probe ls why status bar daemon restart
 complete -c points -f
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a toggle -d 'open or close the drawer'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a show -d 'open the drawer'
@@ -14,6 +14,7 @@ complete -c points -n "not __fish_seen_subcommand_from $cmds" -a listen -d 'hold
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a rules -d 'routing rules and their replay'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a muted -d 'apps that will start muted'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a unmute -d 'let an app start unmuted again'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a probe -d 'find a device by ear'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a ls -d 'outputs, inputs and apps'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a why -d 'the route log'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a status -d 'the daemon and the lamp'

@@ -16,6 +16,7 @@ _points() {
         'rules:routing rules and their replay'
         'muted:apps that will start muted'
         'unmute:let an app start unmuted again'
+        'probe:find a device by ear'
         'ls:outputs, inputs and apps'
         'why:the route log'
         'status:the daemon and the lamp'
