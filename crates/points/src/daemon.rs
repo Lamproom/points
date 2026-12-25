@@ -43,6 +43,11 @@ pub struct State {
     picks: BTreeMap<String, String>,
     /// Streams whose arrival was seen, so a pick moves each one once.
     seen: BTreeSet<u32>,
+    /// WirePlumber's fallback stack for outputs, configured default first.
+    wp_stack: Vec<String>,
+    /// When the fallback stack was last put right, so a stack WirePlumber
+    /// has not saved yet is not hopped through again.
+    guarded: Option<Instant>,
     /// What the `[[rule]]`s said about each stream last time.
     said: points_core::rules::Said,
     log: VecDeque<LogLine>,
@@ -260,6 +265,7 @@ fn react(d: &Shared, st: &mut State) {
             }
         }
         st.present = now;
+        guard_fallbacks(d, st);
         mute_workspaces(d, st);
         follow_picks(d, st);
         apply_rules(d, st);
@@ -359,6 +365,81 @@ fn follow_picks(d: &Shared, st: &mut State) {
         log(st, "move", &app, &format!("plays on {label}, as you sent it"));
         exec(d, Cmd::Target(id, Some(name)), &format!("moving {app}"));
     }
+}
+
+/// Keeps silent devices at the back of WirePlumber's fallback stack: when
+/// one is ahead of a route device, hops `set-default` through the route's
+/// devices and back to the configured one, which leaves them ahead and the
+/// default where it was. Only while nothing plays, since every hop moves
+/// what follows the default.
+fn guard_fallbacks(d: &Shared, st: &mut State) {
+    if st.guarded.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+        return;
+    }
+    let hops: Vec<(u32, String)> = route::fallback_hops(&st.cfg, &st.graph, &st.wp_stack)
+        .iter()
+        .map(|n| {
+            let key = st.cfg.device_for(&n.name, true);
+            (n.id, route::short(&st.cfg, key, Some(n)))
+        })
+        .collect();
+    if hops.is_empty() {
+        return;
+    }
+    if st
+        .graph
+        .of(Class::Playback)
+        .any(|n| n.state == "running")
+    {
+        return;
+    }
+    let silent: Vec<String> = st
+        .wp_stack
+        .iter()
+        .filter(|n| {
+            st.cfg
+                .device_for(n, true)
+                .and_then(|k| st.cfg.device.get(k))
+                .is_some_and(|dv| dv.silent)
+        })
+        .map(|n| {
+            let key = st.cfg.device_for(n, true);
+            route::short(&st.cfg, key, st.graph.by_name(Class::Sink, n))
+        })
+        .collect();
+    st.guarded = Some(Instant::now());
+    let ahead: Vec<&str> = hops[..hops.len() - 1].iter().map(|(_, l)| l.as_str()).collect();
+    let why = format!(
+        "{} was ahead of {} in WirePlumber's fallback list: put it behind",
+        silent.join(" and "),
+        ahead.join(", ")
+    );
+    log(st, "out", "fallback list", &why);
+    for (id, label) in hops {
+        exec(d, Cmd::Default(id), &format!("reordering the fallbacks at {label}"));
+    }
+}
+
+/// Reads WirePlumber's state files now and whenever they change, and
+/// reacts when what Points uses of them changed.
+fn wireplumber_thread(d: Shared) {
+    let dir = paths::wireplumber_dir();
+    let read = |d: &Shared| {
+        let nodes = std::fs::read_to_string(dir.join("default-nodes")).unwrap_or_default();
+        let stack = points_core::wpstate::fallback_stack(&nodes, "audio.sink");
+        let mut st = d.lock();
+        if st.wp_stack != stack {
+            st.wp_stack = stack;
+            react(d, &mut st);
+        }
+    };
+    read(&d);
+    let why = crate::watch::dir(&dir, |name| {
+        if name == "default-nodes" || name == "stream-properties" {
+            read(&d);
+        }
+    });
+    eprintln!("points: not watching WirePlumber's state: {why}");
 }
 
 /// How muted workspaces hold their apps now: sent to the silent sink when
@@ -1179,6 +1260,8 @@ pub fn run() -> Result<i32> {
             picks: saved.app_outputs,
             seen: BTreeSet::new(),
             said: points_core::rules::Said::new(),
+            wp_stack: vec![],
+            guarded: None,
             log: journal::read(&paths::route_log(), journal::KEEP).into(),
             picked_silent: false,
             moved: BTreeMap::new(),
@@ -1209,7 +1292,12 @@ pub fn run() -> Result<i32> {
             st.muted.iter().cloned().collect::<Vec<_>>().join(", ")
         );
     }
-    for f in [graph_thread, windows_thread, presence_thread] {
+    for f in [
+        graph_thread,
+        windows_thread,
+        presence_thread,
+        wireplumber_thread,
+    ] {
         let d = d.clone();
         std::thread::spawn(move || f(d));
     }

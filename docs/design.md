@@ -91,6 +91,21 @@ seconds. Every move is logged and shows the pop-up with its reason.
 
 A `silent` device can never be in `route.output`: the config is refused.
 
+**The fallback list.** WirePlumber keeps a stack of past defaults in
+`~/.local/state/wireplumber/default-nodes` (`default.configured.audio.sink`,
+then `.0`, `.1` and on) and, when the configured default leaves, takes the
+first one in it that is there. A silent sink picked once sits in that stack
+and can be the first. Points reads the file (never writes it) at start and
+whenever inotify says WirePlumber saved it; when a silent device is ahead
+of any route device that has a node, and nothing plays, it hops
+`wpctl set-default` through the route's devices in reverse and back to the
+configured one (`route::fallback_hops`), which leaves them ahead of it and
+the default where it was, and logs "Agents was ahead of Desk in
+WirePlumber's fallback list". It does not try again for 30 seconds, so a
+stack WirePlumber has not saved yet is not hopped twice. A silent default
+you picked is left alone. Rule 5 still moves off a silent default after
+the fact.
+
 ## Stream rules
 
 `[[rule]]` entries send a stream to a device by `app` (its
@@ -220,7 +235,8 @@ workspaces and the last route change. `percentage` is the volume.
 - `~/.local/state/points/daemon.log`, `board.log`.
 
 Every location moves with `POINTS_CONFIG_DIR`, `POINTS_STATE_DIR` and
-`POINTS_RUNTIME_DIR`. `POINTS_NO_BOARD=1` never starts the drawer process;
+`POINTS_RUNTIME_DIR`, and WirePlumber's state with
+`POINTS_WIREPLUMBER_DIR`. `POINTS_NO_BOARD=1` never starts the drawer process;
 `POINTS_DRY_RUN=1` reads PipeWire and never writes to it.
 
 ## Later releases

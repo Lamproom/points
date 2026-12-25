@@ -71,11 +71,19 @@ impl Desk {
 
     /// A desk whose `pw-dump` sends `batch` after the first dump.
     fn with(name: &str, batch: &str) -> Desk {
+        Desk::build(name, batch, &[])
+    }
+
+    /// A desk with WirePlumber state files (`name`, `text`) as well.
+    fn build(name: &str, batch: &str, wireplumber: &[(&str, &str)]) -> Desk {
         let dir = std::env::temp_dir().join(format!("points-e2e-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bin = dir.join("bin");
-        for d in ["bin", "config", "state", "run", "xdg"] {
+        for d in ["bin", "config", "state", "run", "xdg", "wp"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        for (file, text) in wireplumber {
+            std::fs::write(dir.join("wp").join(file), text).unwrap();
         }
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../points-core/fixtures/pw-dump.json");
@@ -162,6 +170,7 @@ fn cmd(dir: &Path) -> Command {
         .env("POINTS_RUNTIME_DIR", dir.join("run"))
         .env("XDG_RUNTIME_DIR", dir.join("xdg"))
         .env("POINTS_NO_BOARD", "1")
+        .env("POINTS_WIREPLUMBER_DIR", dir.join("wp"))
         .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
         .env_remove("WAYLAND_DISPLAY");
     c
@@ -253,4 +262,18 @@ fn one_app_moves_and_is_remembered() {
     assert!(!state.contains("SteelSeries"), "{state}");
     let err = cmd(&d.dir).args(["move", "zoom", "desk"]).output().unwrap();
     assert!(String::from_utf8_lossy(&err.stderr).contains("no app matches"));
+}
+
+#[test]
+fn a_silent_sink_goes_behind_the_route_in_the_fallback_list() {
+    let nodes = "[default-nodes]
+default.configured.audio.sink=alsa_output.usb-Focusrite_Scarlett_Solo_4th_Gen_S1DJRNH66414D9-00.HiFi__Line1__sink
+default.configured.audio.sink.0=agents_mute
+";
+    let d = Desk::build("fallback", "", &[("default-nodes", nodes)]);
+    d.wait_for(|| d.run(&["why"]).contains("fallback list"));
+    let why = d.run(&["why"]);
+    assert!(why.contains("Agents was ahead of Arctis"), "{why}");
+    // Through the Arctis (85) and back to the desk (83).
+    d.wait_for(|| d.wpctl().contains("set-default 85\nset-default 83"));
 }

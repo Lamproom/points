@@ -14,6 +14,7 @@ pub mod route;
 pub mod rules;
 pub mod transport;
 pub mod waybar;
+pub mod wpstate;
 pub mod wsmute;
 
 pub use bar_anchor::{Anchor, Edge};

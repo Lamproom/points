@@ -174,6 +174,48 @@ pub fn decide(m: &Moment, class: Class) -> Option<Move> {
     None
 }
 
+/// The `set-default` hops that put every route device WirePlumber can see
+/// ahead of any silent one in its fallback stack (`stack`: the configured
+/// default first, as [`crate::wpstate::fallback_stack`] reads it), ending
+/// on the configured default so it stays the default. Empty when nothing
+/// needs it: no silent device in the stack, the route's devices already
+/// ahead of it, a silent default you picked, or a configured default that
+/// is gone (rule 4's to handle).
+pub fn fallback_hops<'g>(cfg: &Config, g: &'g Graph, stack: &[String]) -> Vec<&'g Node> {
+    let is_silent = |name: &str| silent(cfg, cfg.device_for(name, true));
+    let Some(conf) = stack.first() else {
+        return vec![];
+    };
+    if is_silent(conf) {
+        return vec![];
+    }
+    let Some(conf_node) = g.by_name(Class::Sink, conf) else {
+        return vec![];
+    };
+    let Some(first_silent) = stack.iter().position(|n| is_silent(n)) else {
+        return vec![];
+    };
+    let route: Vec<&Node> = cfg
+        .route
+        .output
+        .iter()
+        .filter_map(|k| node_of(cfg, g, k, Class::Sink))
+        .filter(|n| n.name != *conf)
+        .collect();
+    let behind = route.iter().any(|n| {
+        stack
+            .iter()
+            .position(|s| *s == n.name)
+            .is_none_or(|i| i > first_silent)
+    });
+    if !behind {
+        return vec![];
+    }
+    let mut hops: Vec<&Node> = route.into_iter().rev().collect();
+    hops.push(conf_node);
+    hops
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,5 +454,34 @@ input = ["yeti"]
             picked_silent: false,
         };
         assert_eq!(decide(&m, Class::Sink), None);
+    }
+
+    #[test]
+    fn silent_sinks_go_to_the_back_of_the_fallback_stack() {
+        let (c, g) = (cfg(), desk());
+        let name = |part: &str| {
+            g.of(Class::Sink)
+                .find(|n| n.name.contains(part))
+                .unwrap()
+                .name
+                .clone()
+        };
+        let (desk_n, arctis_n) = (name("Scarlett"), name("Arctis"));
+        // agents_mute is second: when the desk leaves, WirePlumber would
+        // pick it over the Arctis.
+        let stack = vec![desk_n.clone(), "agents_mute".into(), arctis_n.clone()];
+        let hops: Vec<&str> = fallback_hops(&c, &g, &stack)
+            .iter()
+            .map(|n| n.name.as_str())
+            .collect();
+        assert_eq!(hops, [arctis_n.as_str(), desk_n.as_str()]);
+        // After the hops: desk, Arctis, then the rest. Nothing to do.
+        let after = vec![desk_n.clone(), arctis_n.clone(), "agents_mute".into()];
+        assert!(fallback_hops(&c, &g, &after).is_empty());
+        // A silent default you picked, or none in the stack: leave it.
+        assert!(fallback_hops(&c, &g, &["agents_mute".into(), desk_n.clone()]).is_empty());
+        assert!(fallback_hops(&c, &g, &[desk_n.clone(), arctis_n]).is_empty());
+        // A configured default that is gone is rule 4's.
+        assert!(fallback_hops(&c, &g, &["gone".into(), "agents_mute".into()]).is_empty());
     }
 }

@@ -83,6 +83,17 @@ pub fn legacy_workspace_mute_dir() -> PathBuf {
         .join("workspace-mute")
 }
 
+/// WirePlumber's state (`default-nodes`, `stream-properties`), which
+/// Points reads and never writes. `POINTS_WIREPLUMBER_DIR` moves it, for
+/// tests.
+pub fn wireplumber_dir() -> PathBuf {
+    env_dir("POINTS_WIREPLUMBER_DIR").unwrap_or_else(|| {
+        env_dir("XDG_STATE_HOME")
+            .unwrap_or_else(|| home().join(".local/state"))
+            .join("wireplumber")
+    })
+}
+
 pub fn daemon_log() -> PathBuf {
     state_dir().join("daemon.log")
 }
