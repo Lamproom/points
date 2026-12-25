@@ -62,9 +62,10 @@ pub fn problem(cfg: &Config, outputs: &[Endpoint], inputs: &[Endpoint]) -> Optio
                 Some(_) => None,
             };
         }
-        let on = keys
-            .iter()
-            .any(|k| list.iter().any(|e| e.key.as_deref() == Some(k.as_str()) && usable(&e)));
+        let on = keys.iter().any(|k| {
+            list.iter()
+                .any(|e| e.key.as_deref() == Some(k.as_str()) && usable(&e))
+        });
         if on {
             return None;
         }
@@ -109,7 +110,10 @@ mod tests {
         assert!(next_meeting(&snap, 60).is_none());
         let started = json!({"now": 1700.0, "events": [
             {"uid": "d", "title": "Standup", "start": 1500, "end": 2000, "link": "https://zoom"}]});
-        assert!(next_meeting(&started, 900).is_some(), "started 200 s ago still counts");
+        assert!(
+            next_meeting(&started, 900).is_some(),
+            "started 200 s ago still counts"
+        );
     }
 
     #[test]

@@ -37,7 +37,11 @@ pub fn dir(dir: &Path, mut changed: impl FnMut(&str)) -> String {
             let mut at = 0usize;
             let head = std::mem::size_of::<libc::inotify_event>();
             while at + head <= n as usize {
-                let ev = buf.as_ptr().add(at).cast::<libc::inotify_event>().read_unaligned();
+                let ev = buf
+                    .as_ptr()
+                    .add(at)
+                    .cast::<libc::inotify_event>()
+                    .read_unaligned();
                 let name_at = at + head;
                 let len = ev.len as usize;
                 let raw = &buf[name_at..(name_at + len).min(n as usize)];

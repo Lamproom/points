@@ -418,7 +418,14 @@ fn probe(name: &str) -> Result<i32> {
         let wav = dir.join(format!("probe-{}.wav", std::process::id()));
         std::fs::write(&wav, tone(hz, 0.6))?;
         loop {
-            write!(out, "{}/{} {} ({}): ", i + 1, list.len(), e.label, e.description)?;
+            write!(
+                out,
+                "{}/{} {} ({}): ",
+                i + 1,
+                list.len(),
+                e.label,
+                e.description
+            )?;
             out.flush()?;
             let played = play_on(&e.name, &wav);
             if let Err(err) = &played {
@@ -451,7 +458,10 @@ fn probe(name: &str) -> Result<i32> {
         let _ = std::fs::remove_file(&wav);
     }
     if ask {
-        writeln!(out, "None of them. `points ls` lists every output; check the cables and the volume.")?;
+        writeln!(
+            out,
+            "None of them. `points ls` lists every output; check the cables and the volume."
+        )?;
         return Ok(1);
     }
     Ok(0)
@@ -497,7 +507,11 @@ fn rules(args: &[String]) -> Result<i32> {
     }
     let mut out = std::io::stdout().lock();
     if cfg.rules.is_empty() {
-        writeln!(out, "No [[rule]] in {}.", paths::tilde(&paths::config_file()))?;
+        writeln!(
+            out,
+            "No [[rule]] in {}.",
+            paths::tilde(&paths::config_file())
+        )?;
         return Ok(0);
     }
     for (i, r) in cfg.rules.iter().enumerate() {
@@ -585,7 +599,11 @@ fn rules(args: &[String]) -> Result<i32> {
                         "maybe rule {} (to {}), by its {}",
                         i + 1,
                         label(&r.to),
-                        if r.role.is_empty() { "workspace" } else { "role" }
+                        if r.role.is_empty() {
+                            "workspace"
+                        } else {
+                            "role"
+                        }
                     )
                 }
             }

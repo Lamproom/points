@@ -138,12 +138,25 @@ pub struct Stream {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
-    Mute { id: u32, app: String },
-    Unmute { id: u32, app: String },
+    Mute {
+        id: u32,
+        app: String,
+    },
+    Unmute {
+        id: u32,
+        app: String,
+    },
     /// To the silent sink.
-    Send { id: u32, app: String, to: String },
+    Send {
+        id: u32,
+        app: String,
+        to: String,
+    },
     /// Back to the default.
-    Return { id: u32, app: String },
+    Return {
+        id: u32,
+        app: String,
+    },
 }
 
 /// What to hold and let go now. Changes the ledger as it goes. A stream in
@@ -288,7 +301,15 @@ mod tests {
             stream(7, "Game", 400, false),
             stream(8, "Chrome", 301, false),
         ];
-        let acts = reconcile(&streams, &windows, &muted, &Hold::Mute, &none(), &mut ledger, &p);
+        let acts = reconcile(
+            &streams,
+            &windows,
+            &muted,
+            &Hold::Mute,
+            &none(),
+            &mut ledger,
+            &p,
+        );
         assert_eq!(
             acts,
             vec![Act::Mute {
@@ -302,10 +323,29 @@ mod tests {
             stream(7, "Game", 400, true),
             stream(8, "Chrome", 301, false),
         ];
-        assert!(reconcile(&streams, &windows, &muted, &Hold::Mute, &none(), &mut ledger, &p).is_empty());
+        assert!(
+            reconcile(
+                &streams,
+                &windows,
+                &muted,
+                &Hold::Mute,
+                &none(),
+                &mut ledger,
+                &p
+            )
+            .is_empty()
+        );
         // The window moves to 3: unmuted, and the stored mute forgotten.
         windows.insert(400, vec![ws(&["3"])]);
-        let acts = reconcile(&streams, &windows, &muted, &Hold::Mute, &none(), &mut ledger, &p);
+        let acts = reconcile(
+            &streams,
+            &windows,
+            &muted,
+            &Hold::Mute,
+            &none(),
+            &mut ledger,
+            &p,
+        );
         assert_eq!(
             acts,
             vec![Act::Unmute {
@@ -354,7 +394,18 @@ mod tests {
             stream(8, "Chrome", 301, true),
             stream(9, "Other", 500, false),
         ];
-        assert!(reconcile(&streams, &windows, &muted, &Hold::Mute, &none(), &mut ledger, &p).is_empty());
+        assert!(
+            reconcile(
+                &streams,
+                &windows,
+                &muted,
+                &Hold::Mute,
+                &none(),
+                &mut ledger,
+                &p
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -385,7 +436,15 @@ mod tests {
         let mut ledger = Ledger::default();
         let mut windows: Windows = [(400, vec![ws(&["10"])])].into();
         let game = stream(7, "Game", 400, false);
-        let acts = reconcile(&[game.clone()], &windows, &muted, &send, &none(), &mut ledger, &p);
+        let acts = reconcile(
+            std::slice::from_ref(&game),
+            &windows,
+            &muted,
+            &send,
+            &none(),
+            &mut ledger,
+            &p,
+        );
         assert_eq!(
             acts,
             vec![Act::Send {
@@ -399,18 +458,68 @@ mod tests {
             target: Some("agents_mute".into()),
             ..game.clone()
         };
-        assert!(reconcile(&[there.clone()], &windows, &muted, &send, &none(), &mut ledger, &p).is_empty());
+        assert!(
+            reconcile(
+                std::slice::from_ref(&there),
+                &windows,
+                &muted,
+                &send,
+                &none(),
+                &mut ledger,
+                &p
+            )
+            .is_empty()
+        );
         // Held to listen: back to the default, then to Agents on release.
         let hold: BTreeSet<u32> = [7].into();
-        let acts = reconcile(&[there.clone()], &windows, &muted, &send, &hold, &mut ledger, &p);
-        assert_eq!(acts, vec![Act::Return { id: 7, app: "Game".into() }]);
-        assert!(reconcile(&[game.clone()], &windows, &muted, &send, &hold, &mut ledger, &p).is_empty());
-        let acts = reconcile(&[game.clone()], &windows, &muted, &send, &none(), &mut ledger, &p);
+        let acts = reconcile(
+            std::slice::from_ref(&there),
+            &windows,
+            &muted,
+            &send,
+            &hold,
+            &mut ledger,
+            &p,
+        );
+        assert_eq!(
+            acts,
+            vec![Act::Return {
+                id: 7,
+                app: "Game".into()
+            }]
+        );
+        assert!(
+            reconcile(
+                std::slice::from_ref(&game),
+                &windows,
+                &muted,
+                &send,
+                &hold,
+                &mut ledger,
+                &p
+            )
+            .is_empty()
+        );
+        let acts = reconcile(
+            std::slice::from_ref(&game),
+            &windows,
+            &muted,
+            &send,
+            &none(),
+            &mut ledger,
+            &p,
+        );
         assert!(matches!(acts[..], [Act::Send { id: 7, .. }]));
         // The window moves to 3: back to the default.
         windows.insert(400, vec![ws(&["3"])]);
         let acts = reconcile(&[there], &windows, &muted, &send, &none(), &mut ledger, &p);
-        assert_eq!(acts, vec![Act::Return { id: 7, app: "Game".into() }]);
+        assert_eq!(
+            acts,
+            vec![Act::Return {
+                id: 7,
+                app: "Game".into()
+            }]
+        );
     }
 
     #[test]
@@ -435,8 +544,15 @@ mod tests {
         assert_eq!(
             acts,
             vec![
-                Act::Unmute { id: 9, app: "Game".into() },
-                Act::Send { id: 9, app: "Game".into(), to: "agents_mute".into() }
+                Act::Unmute {
+                    id: 9,
+                    app: "Game".into()
+                },
+                Act::Send {
+                    id: 9,
+                    app: "Game".into(),
+                    to: "agents_mute".into()
+                }
             ]
         );
         assert!(ledger.apps.is_empty());

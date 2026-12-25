@@ -253,11 +253,13 @@ fn osd_for(e: &Endpoint, note: &str) -> Osd {
 fn react(d: &Shared, st: &mut State) {
     if st.live {
         let now = route::presence(&st.cfg, &st.graph, &st.heard);
-        if st.present.is_empty() {
+        let first = st.present.is_empty();
+        if first {
             // The start: what the graph says, with nothing heard yet, so
             // Coupler's first word is a change.
             st.present = route::presence(&st.cfg, &st.graph, &HeardMap::new());
         }
+        let mut card_sent = false;
         for class in [Class::Sink, Class::Source] {
             let m = Moment {
                 cfg: &st.cfg,
@@ -278,8 +280,11 @@ fn react(d: &Shared, st: &mut State) {
             }
             st.moved.insert(class, (mv.to, Instant::now()));
             st.before_meeting.remove(&class);
-            let back = back_to(st, class);
-            card(d, st, class, &mv.label, &mv.why, back);
+            if !card_sent {
+                let back = back_to(st, class);
+                card(d, st, class, &mv.label, &mv.why, back);
+                card_sent = true;
+            }
             let output = class == Class::Sink;
             if output {
                 st.picked_silent = false;
@@ -295,6 +300,9 @@ fn react(d: &Shared, st: &mut State) {
             }
         }
         st.present = now;
+        if first && st.on_air {
+            meeting_route(d, st, true);
+        }
         guard_fallbacks(d, st);
         mute_workspaces(d, st);
         follow_picks(d, st);
@@ -309,6 +317,7 @@ fn react(d: &Shared, st: &mut State) {
 /// they were, if they are still there and nobody moved them meanwhile.
 fn meeting_route(d: &Shared, st: &mut State, on: bool) {
     st.on_air = on;
+    let mut card_sent = false;
     for class in [Class::Sink, Class::Source] {
         let output = class == Class::Sink;
         let kind = if output { "out" } else { "in" };
@@ -336,10 +345,17 @@ fn meeting_route(d: &Shared, st: &mut State, on: bool) {
                 st.before_meeting.insert(class, (c, name));
             }
             st.moved.insert(class, (id, Instant::now()));
-            let back = back_to(st, class);
-            card(d, st, class, &label, "a meeting is on air", back);
+            if !card_sent {
+                let back = back_to(st, class);
+                card(d, st, class, &label, "a meeting is on air", back);
+                card_sent = true;
+            }
             log(st, kind, &label, "a meeting is on air");
-            exec(d, Cmd::Default(id), &format!("moving to {label} for the meeting"));
+            exec(
+                d,
+                Cmd::Default(id),
+                &format!("moving to {label} for the meeting"),
+            );
             if output {
                 let snap = snapshot(st);
                 if let Some(e) = snap.outputs.iter().find(|e| e.id == id) {
@@ -381,7 +397,14 @@ fn back_to(st: &State, class: Class) -> Option<(String, String)> {
 /// A route change as a notification card (Telegraph's drawer keeps it),
 /// with "Back to Desk" when there was somewhere to go back to. One card at
 /// a time: each replaces the last, whose undo would be stale.
-fn card(d: &Shared, st: &mut State, class: Class, label: &str, why: &str, back: Option<(String, String)>) {
+fn card(
+    d: &Shared,
+    st: &mut State,
+    class: Class,
+    label: &str,
+    why: &str,
+    back: Option<(String, String)>,
+) {
     if !st.cfg.cards.route || d.dry {
         return;
     }
@@ -396,7 +419,11 @@ fn card(d: &Shared, st: &mut State, class: Class, label: &str, why: &str, back: 
     cmd.args(["--app-name=Points", "--urgency=low", "--print-id"])
         .arg(format!(
             "--icon={}",
-            if output { "audio-speakers" } else { "audio-input-microphone" }
+            if output {
+                "audio-speakers"
+            } else {
+                "audio-input-microphone"
+            }
         ))
         .arg("--hint=string:category:device");
     if let (Some(id), _) = st.card {
@@ -441,7 +468,12 @@ fn card(d: &Shared, st: &mut State, class: Class, label: &str, why: &str, back: 
                     Some(e) => set_default(&dd, &mut st, &e, !output, "you put it back"),
                     None => {
                         let what = name.clone();
-                        log(&mut st, if output { "out" } else { "in" }, &what, "cannot put it back: it is gone");
+                        log(
+                            &mut st,
+                            if output { "out" } else { "in" },
+                            &what,
+                            "cannot put it back: it is gone",
+                        );
                     }
                 }
             }
@@ -463,7 +495,12 @@ fn logbook_thread(d: Shared) {
         let on = line.is_some_and(|l| crate::peers::classes(&l).iter().any(|c| c == "meeting"));
         let mut st = d.lock();
         if on != st.on_air {
-            meeting_route(&d, &mut st, on);
+            if st.live {
+                meeting_route(&d, &mut st, on);
+            } else {
+                // Wait for the first PipeWire dump so st.present is populated.
+                st.on_air = on;
+            }
             react(&d, &mut st);
         }
     })
@@ -542,7 +579,11 @@ fn apply_rules(d: &Shared, st: &mut State) {
         .nodes
         .values()
         .filter(|n| n.is(Class::Playback) || n.is(Class::Capture))
-        .filter(|n| !st.ledger.ours.contains(&n.id) && !st.picks.contains_key(n.app_name()))
+        .filter(|n| {
+            !st.ledger.ours.contains(&n.id)
+                && !st.listening.contains(&n.id)
+                && !st.picks.contains_key(n.app_name())
+        })
         .map(|n| rules::Seen {
             id: n.id,
             app: n.app_name().to_string(),
@@ -561,7 +602,12 @@ fn apply_rules(d: &Shared, st: &mut State) {
         let rule = rules::describe(&st.cfg.rules[s.rule]);
         let n = s.rule + 1;
         let Some(key) = s.to else {
-            log(st, "rule", &s.app, &format!("rule {n} ({rule}) no longer applies"));
+            log(
+                st,
+                "rule",
+                &s.app,
+                &format!("rule {n} ({rule}) no longer applies"),
+            );
             exec(d, Cmd::Target(s.id, None), &format!("moving {}", s.app));
             continue;
         };
@@ -573,9 +619,21 @@ fn apply_rules(d: &Shared, st: &mut State) {
         let Some(dev) = route::node_of(&st.cfg, &st.graph, &key, class) else {
             continue;
         };
-        let (name, label) = (dev.name.clone(), route::short(&st.cfg, Some(&key), Some(dev)));
-        log(st, "rule", &s.app, &format!("to {label} by rule {n} ({rule})"));
-        exec(d, Cmd::Target(s.id, Some(name)), &format!("moving {}", s.app));
+        let (name, label) = (
+            dev.name.clone(),
+            route::short(&st.cfg, Some(&key), Some(dev)),
+        );
+        log(
+            st,
+            "rule",
+            &s.app,
+            &format!("to {label} by rule {n} ({rule})"),
+        );
+        exec(
+            d,
+            Cmd::Target(s.id, Some(name)),
+            &format!("moving {}", s.app),
+        );
     }
 }
 
@@ -619,7 +677,12 @@ fn follow_picks(d: &Shared, st: &mut State) {
         ));
     }
     for (id, app, name, label) in moves {
-        log(st, "move", &app, &format!("plays on {label}, as you sent it"));
+        log(
+            st,
+            "move",
+            &app,
+            &format!("plays on {label}, as you sent it"),
+        );
         exec(d, Cmd::Target(id, Some(name)), &format!("moving {app}"));
     }
 }
@@ -630,7 +693,10 @@ fn follow_picks(d: &Shared, st: &mut State) {
 /// default where it was. Only while nothing plays, since every hop moves
 /// what follows the default.
 fn guard_fallbacks(d: &Shared, st: &mut State) {
-    if st.guarded.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+    if st
+        .guarded
+        .is_some_and(|t| t.elapsed() < Duration::from_secs(30))
+    {
         return;
     }
     let hops: Vec<(u32, String)> = route::fallback_hops(&st.cfg, &st.graph, &st.wp_stack)
@@ -643,11 +709,7 @@ fn guard_fallbacks(d: &Shared, st: &mut State) {
     if hops.is_empty() {
         return;
     }
-    if st
-        .graph
-        .of(Class::Playback)
-        .any(|n| n.state == "running")
-    {
+    if st.graph.of(Class::Playback).any(|n| n.state == "running") {
         return;
     }
     let silent: Vec<String> = st
@@ -665,7 +727,10 @@ fn guard_fallbacks(d: &Shared, st: &mut State) {
         })
         .collect();
     st.guarded = Some(Instant::now());
-    let ahead: Vec<&str> = hops[..hops.len() - 1].iter().map(|(_, l)| l.as_str()).collect();
+    let ahead: Vec<&str> = hops[..hops.len() - 1]
+        .iter()
+        .map(|(_, l)| l.as_str())
+        .collect();
     let why = format!(
         "{} was ahead of {} in WirePlumber's fallback list: put it behind",
         silent.join(" and "),
@@ -673,7 +738,11 @@ fn guard_fallbacks(d: &Shared, st: &mut State) {
     );
     log(st, "out", "fallback list", &why);
     for (id, label) in hops {
-        exec(d, Cmd::Default(id), &format!("reordering the fallbacks at {label}"));
+        exec(
+            d,
+            Cmd::Default(id),
+            &format!("reordering the fallbacks at {label}"),
+        );
     }
 }
 
@@ -707,7 +776,10 @@ fn unmute_stored(d: &Shared, app: &str) -> Reply {
         return Reply::err(if names.is_empty() {
             "WirePlumber starts no app muted".to_string()
         } else {
-            format!("no app that starts muted matches `{app}` (there is {})", names.join(", "))
+            format!(
+                "no app that starts muted matches `{app}` (there is {})",
+                names.join(", ")
+            )
         });
     };
     let live: Vec<u32> = st
@@ -719,13 +791,20 @@ fn unmute_stored(d: &Shared, app: &str) -> Reply {
         .map(|n| n.id)
         .collect();
     for id in live {
-        exec(d, Cmd::Mute(id, false), &format!("unmuting {}", entry.value));
+        exec(
+            d,
+            Cmd::Mute(id, false),
+            &format!("unmuting {}", entry.value),
+        );
     }
     st.ledger.apps.remove(&entry.value);
     st.asked.remove(&entry.value);
     save_state(&st);
     if d.dry {
-        return Reply::said(format!("dry run: would clear {}'s stored mute", entry.value));
+        return Reply::said(format!(
+            "dry run: would clear {}'s stored mute",
+            entry.value
+        ));
     }
     if !st.clearing.insert(entry.value.clone()) {
         return Reply::said(format!("already clearing {}", entry.value));
@@ -758,11 +837,23 @@ fn clear_stored(d: &Shared, entry: &points_core::wpstate::Stored) -> Result<(), 
         quote(&tag)
     );
     let mut cmd = std::process::Command::new("pw-cat");
-    cmd.arg(if entry.input { "--record" } else { "--playback" })
-        .args(["--raw", "--format", "s16", "--rate", "48000", "--channels", "2"])
-        .args(["-P", &props, "-"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+    cmd.arg(if entry.input {
+        "--record"
+    } else {
+        "--playback"
+    })
+    .args([
+        "--raw",
+        "--format",
+        "s16",
+        "--rate",
+        "48000",
+        "--channels",
+        "2",
+    ])
+    .args(["-P", &props, "-"])
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
     if entry.input {
         cmd.stdin(std::process::Stdio::null());
     } else {
@@ -804,7 +895,9 @@ fn clear_stored(d: &Shared, entry: &points_core::wpstate::Stored) -> Result<(), 
             }
             // Still unmuted well after it came up: WirePlumber had
             // nothing to restore.
-            Some((_, false)) if first.is_some_and(|t| t.elapsed() > Duration::from_millis(1500)) => {
+            Some((_, false))
+                if first.is_some_and(|t| t.elapsed() > Duration::from_millis(1500)) =>
+            {
                 break Ok(());
             }
             _ => {}
@@ -914,7 +1007,8 @@ fn mute_workspaces(d: &Shared, st: &mut State) {
                 exec(d, Cmd::Mute(id, false), &format!("unmuting {app}"));
             }
             wsmute::Act::Send { id, app, to } => {
-                st.sent_targets.insert(id, (Some(to.clone()), Instant::now()));
+                st.sent_targets
+                    .insert(id, (Some(to.clone()), Instant::now()));
                 if !st.quiet.remove(&id) {
                     log(
                         st,
@@ -930,7 +1024,12 @@ fn mute_workspaces(d: &Shared, st: &mut State) {
                 if st.listening.contains(&id) {
                     st.quiet.insert(id);
                 } else {
-                    log(st, "ws", &app, "back to the default: off the muted workspace");
+                    log(
+                        st,
+                        "ws",
+                        &app,
+                        "back to the default: off the muted workspace",
+                    );
                 }
                 // Back where you sent the app, else to the default.
                 let to = st.picks.get(&app).cloned();
@@ -1366,7 +1465,11 @@ fn move_stream(d: &Shared, app: &str, to: Option<&str>) -> Reply {
         refresh(&mut st);
         return Reply::said(format!("{} follows the default", a.app));
     };
-    let list = if a.capture { &snap.inputs } else { &snap.outputs };
+    let list = if a.capture {
+        &snap.inputs
+    } else {
+        &snap.outputs
+    };
     let Some(e) = model::find(list, to) else {
         let names: Vec<&str> = list.iter().map(|e| e.label.as_str()).collect();
         return Reply::err(format!(
@@ -1377,7 +1480,12 @@ fn move_stream(d: &Shared, app: &str, to: Option<&str>) -> Reply {
     };
     st.picks.insert(a.app.clone(), e.name.clone());
     save_state(&st);
-    log(&mut st, "move", &a.app, &format!("you sent it to {}", e.label));
+    log(
+        &mut st,
+        "move",
+        &a.app,
+        &format!("you sent it to {}", e.label),
+    );
     exec(
         d,
         Cmd::Target(a.id, Some(e.name.clone())),

@@ -352,6 +352,7 @@ pub fn build(w: World) -> Snapshot {
                 capture,
                 target,
                 target_id: to.map(|t| t.id),
+                lost: false,
                 asked: to.is_some_and(|t| {
                     !n.wants.is_empty() && (n.wants == t.name || n.wants == t.serial.to_string())
                 }),
@@ -532,7 +533,10 @@ mod tests {
             nowhere: n,
             ..Default::default()
         };
-        assert_eq!(s.amber_reason().unwrap(), "Game plays to Agents, and 3 more");
+        assert_eq!(
+            s.amber_reason().unwrap(),
+            "Game plays to Agents, and 3 more"
+        );
     }
 
     struct NoProcs;

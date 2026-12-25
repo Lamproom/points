@@ -15,7 +15,8 @@ pub fn follow(app: &str, mut each: impl FnMut(Option<serde_json::Value>)) -> ! {
     loop {
         let path = points_core::paths::peer_socket(app);
         if let Ok(mut s) = UnixStream::connect(&path)
-            && s.write_all(b"{\"cmd\":\"subscribe\",\"kind\":\"bar\"}\n").is_ok()
+            && s.write_all(b"{\"cmd\":\"subscribe\",\"kind\":\"bar\"}\n")
+                .is_ok()
         {
             for line in BufReader::new(s).lines() {
                 let Ok(line) = line else {

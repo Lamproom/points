@@ -3,8 +3,8 @@
 mod cli;
 mod daemon;
 mod hypr;
-mod presence;
 mod peers;
+mod presence;
 mod pw;
 mod watch;
 

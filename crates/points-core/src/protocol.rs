@@ -158,7 +158,9 @@ pub enum Request {
     /// Clears the mute WirePlumber stored for an app (one of the
     /// snapshot's `start_muted`, by name), so its next stream starts
     /// unmuted, and unmutes its streams playing now.
-    Unmute { app: String },
+    Unmute {
+        app: String,
+    },
     /// Mutes or unmutes a workspace's apps; `null` is the focused one.
     MuteWorkspace {
         #[serde(default)]

@@ -158,9 +158,18 @@ to = "arctis"
     #[test]
     fn first_match_wins() {
         let c = cfg();
-        assert_eq!(first(&c, &seen(1, "Spotify", "Music", &["3"], false)), Some(0));
-        assert_eq!(first(&c, &seen(1, "Spotify", "Music", &["2"], false)), Some(1));
-        assert_eq!(first(&c, &seen(1, "Slack", "Communication", &[], false)), Some(2));
+        assert_eq!(
+            first(&c, &seen(1, "Spotify", "Music", &["3"], false)),
+            Some(0)
+        );
+        assert_eq!(
+            first(&c, &seen(1, "Spotify", "Music", &["2"], false)),
+            Some(1)
+        );
+        assert_eq!(
+            first(&c, &seen(1, "Slack", "Communication", &[], false)),
+            Some(2)
+        );
         assert_eq!(first(&c, &seen(1, "zoom", "", &[], true)), Some(3));
         assert_eq!(first(&c, &seen(1, "zoom", "", &[], false)), None);
         assert_eq!(describe(&c.rules[1]), "app spot* to desk");
@@ -174,7 +183,7 @@ to = "arctis"
         let c = cfg();
         let mut said = Said::new();
         let s = seen(7, "Spotify", "", &["2"], false);
-        let moves = decide(&c, &[s.clone()], &mut said);
+        let moves = decide(&c, std::slice::from_ref(&s), &mut said);
         assert_eq!(
             moves,
             vec![Send {

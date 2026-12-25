@@ -135,11 +135,13 @@ mod tests {
         let c = cfg();
         let (mut now, mut owed) = (Now::new(), Owed::new());
         let music = s(1, "Spotify", "", true, 0.8);
-        assert!(decide(&c, &[music.clone()], &mut now, &mut owed).is_empty());
+        assert!(decide(&c, std::slice::from_ref(&music), &mut now, &mut owed).is_empty());
         let call = s(2, "Discord", "Communication", true, 1.0);
         let acts = decide(&c, &[music.clone(), call.clone()], &mut now, &mut owed);
         assert_eq!(acts.len(), 1);
-        let Act::Lower { to, .. } = acts[0] else { panic!() };
+        let Act::Lower { to, .. } = acts[0] else {
+            panic!()
+        };
         assert!((to - 0.24).abs() < 1e-9);
         let low = s(1, "Spotify", "", true, 0.24);
         assert!(decide(&c, &[low.clone(), call], &mut now, &mut owed).is_empty());
@@ -160,9 +162,22 @@ mod tests {
         let c = cfg();
         let (mut now, mut owed) = (Now::new(), Owed::new());
         let call = s(2, "Discord", "Communication", true, 1.0);
-        decide(&c, &[s(1, "Spotify", "Music", true, 0.5), call], &mut now, &mut owed);
+        decide(
+            &c,
+            &[s(1, "Spotify", "Music", true, 0.5), call],
+            &mut now,
+            &mut owed,
+        );
         // Turned up by hand during the call; the call ends: left alone.
-        assert!(decide(&c, &[s(1, "Spotify", "Music", true, 0.4)], &mut now, &mut owed).is_empty());
+        assert!(
+            decide(
+                &c,
+                &[s(1, "Spotify", "Music", true, 0.4)],
+                &mut now,
+                &mut owed
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -170,9 +185,19 @@ mod tests {
         let c = cfg();
         let (mut now, mut owed) = (Now::new(), Owed::new());
         let call = s(2, "Discord", "Communication", true, 1.0);
-        decide(&c, &[s(1, "Spotify", "", true, 0.6), call], &mut now, &mut owed);
+        decide(
+            &c,
+            &[s(1, "Spotify", "", true, 0.6), call],
+            &mut now,
+            &mut owed,
+        );
         // Spotify quits during the call, and starts later at the stored 30%.
-        decide(&c, &[s(2, "Discord", "Communication", true, 1.0)], &mut now, &mut owed);
+        decide(
+            &c,
+            &[s(2, "Discord", "Communication", true, 1.0)],
+            &mut now,
+            &mut owed,
+        );
         assert!(now.is_empty() && owed.contains_key("Spotify"));
         let acts = decide(&c, &[s(5, "Spotify", "", true, 0.18)], &mut now, &mut owed);
         assert!(matches!(&acts[..], [Act::Restore { id: 5, to, .. }] if (to - 0.6).abs() < 1e-9));
@@ -183,9 +208,25 @@ mod tests {
         let mut c = cfg();
         let (mut now, mut owed) = (Now::new(), Owed::new());
         let idle = s(2, "Discord", "Communication", false, 1.0);
-        assert!(decide(&c, &[s(1, "Spotify", "", true, 0.6), idle], &mut now, &mut owed).is_empty());
+        assert!(
+            decide(
+                &c,
+                &[s(1, "Spotify", "", true, 0.6), idle],
+                &mut now,
+                &mut owed
+            )
+            .is_empty()
+        );
         c.percent = 100;
         let call = s(2, "Discord", "Communication", true, 1.0);
-        assert!(decide(&c, &[s(1, "Spotify", "", true, 0.6), call], &mut now, &mut owed).is_empty());
+        assert!(
+            decide(
+                &c,
+                &[s(1, "Spotify", "", true, 0.6), call],
+                &mut now,
+                &mut owed
+            )
+            .is_empty()
+        );
     }
 }

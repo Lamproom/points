@@ -293,7 +293,10 @@ fn one_app_moves_and_is_remembered() {
             .contains("pw-metadata 901 target.object alsa_output.usb-SteelSeries_Arctis")
     });
     let state = std::fs::read_to_string(d.dir.join("state/state.json")).unwrap();
-    assert!(state.contains("app_outputs") && state.contains("SteelSeries"), "{state}");
+    assert!(
+        state.contains("app_outputs") && state.contains("SteelSeries"),
+        "{state}"
+    );
     assert!(d.run(&["why"]).contains("you sent it to Arctis"));
     d.run(&["move", "mpv", "default"]);
     d.wait_for(|| d.wpctl().contains("pw-metadata -d 901 target.object"));
@@ -373,8 +376,13 @@ timetable = false
             let _ = std::fs::remove_file(&sock);
         });
     });
-    // The Yeti's headphone jack is node 72, the desk 83.
+    // The Yeti's headphone jack is node 72, the desk 83. Wait until the
+    // daemon sees PipeWire follow the move before ending the meeting.
     d.wait_for(|| d.wpctl().contains("set-default 72"));
+    d.wait_for(|| {
+        d.run(&["status", "--json"])
+            .contains("\"output\": \"Yeti jack\"")
+    });
     assert!(d.run(&["why"]).contains("a meeting is on air"));
     tx.send(()).unwrap();
     d.wait_for(|| d.run(&["why"]).contains("the meeting is over"));
@@ -414,8 +422,10 @@ logbook = false
                     .unwrap()
                     .as_secs();
                 if first.contains("subscribe") {
-                    s.write_all(b"{\"text\":\"Standup in 7m\",\"alt\":\"soon\",\"class\":[\"soon\"]}\n")
-                        .unwrap();
+                    s.write_all(
+                        b"{\"text\":\"Standup in 7m\",\"alt\":\"soon\",\"class\":[\"soon\"]}\n",
+                    )
+                    .unwrap();
                     held.push(s);
                 } else {
                     let reply = format!(
@@ -431,5 +441,91 @@ logbook = false
     });
     d.wait_for(|| d.run(&["status", "--json"]).contains("\"amber\""));
     let status = d.run(&["status", "--json"]);
-    assert!(status.contains("Standup at") && status.contains("TV is off"), "{status}");
+    assert!(
+        status.contains("Standup at") && status.contains("TV is off"),
+        "{status}"
+    );
+}
+
+#[test]
+fn stream_rules_route_on_arrival_and_rules_test_replays() {
+    let config = format!("{CONFIG}\n[[rule]]\napp = \"mpv\"\nto = \"arctis\"\n");
+    let d = Desk::build("rules", MPV, &[], &config, &|_| {});
+    d.wait_for(|| {
+        d.wpctl()
+            .contains("pw-metadata 901 target.object alsa_output.usb-SteelSeries_Arctis")
+    });
+    let replay = d.run(&["rules", "test"]);
+    assert!(
+        replay.contains("Playing now:") && replay.contains("rule 1: to Arctis"),
+        "{replay}"
+    );
+}
+
+#[test]
+fn muted_lists_wireplumber_stored_mutes() {
+    let props = "[stream-properties]\nOutput/Audio:application.name:Detour\\s33={\"mute\":true}\n";
+    let d = Desk::build(
+        "muted",
+        "",
+        &[("stream-properties", props)],
+        CONFIG,
+        &|_| {},
+    );
+    d.wait_for(|| d.run(&["muted"]).contains("Detour 33"));
+    let json = d.run(&["muted", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert!(
+        v.as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["app"] == "Detour 33"),
+        "{json}"
+    );
+}
+
+#[test]
+fn probe_plays_non_silent_outputs_and_refuses_silent() {
+    let d = Desk::build("probe", "", &[], CONFIG, &|dir| {
+        script(
+            &dir.join("bin/pw-play"),
+            &format!("echo \"$*\" >> '{}'", dir.join("probe.log").display()),
+        );
+    });
+    let out = d.run(&["probe"]);
+    let log = std::fs::read_to_string(d.dir.join("probe.log")).unwrap_or_default();
+    assert!(
+        log.contains("--target alsa_output.usb-Focusrite_Scarlett_Solo"),
+        "stdout:\n{out}\nlog:\n{log}"
+    );
+    assert!(!log.contains("agents_mute"), "{log}");
+    assert!(!log.contains("SteelSeries"), "{log}");
+    let err = cmd(&d.dir).args(["probe", "agents"]).output().unwrap();
+    assert!(!err.status.success());
+    assert!(
+        String::from_utf8_lossy(&err.stderr).contains("is silent"),
+        "{}",
+        String::from_utf8_lossy(&err.stderr)
+    );
+}
+
+#[test]
+fn music_ducks_under_a_voice_stream() {
+    let batch = r#"[
+ {"id": 910, "type": "PipeWire:Interface:Node", "info": {"state": "running",
+   "props": {"media.class": "Stream/Output/Audio", "application.name": "Spotify", "node.name": "spotify", "media.role": "Music"},
+   "params": {"Props": [{"mute": false, "channelVolumes": [0.512, 0.512]}]}}},
+ {"id": 911, "type": "PipeWire:Interface:Node", "info": {"state": "running",
+   "props": {"media.class": "Stream/Output/Audio", "application.name": "Discord", "node.name": "discord", "media.role": "Communication"},
+   "params": {"Props": [{"mute": false, "channelVolumes": [1.0, 1.0]}]}}},
+ {"id": 912, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 910, "input-node-id": 83}},
+ {"id": 913, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 911, "input-node-id": 83}}
+]"#;
+    let d = Desk::with("duck", batch);
+    d.wait_for(|| d.wpctl().contains("set-volume 910 0.2400"));
+    let state = std::fs::read_to_string(d.dir.join("state/state.json")).unwrap();
+    assert!(
+        state.contains("ducked_apps") && state.contains("Spotify"),
+        "{state}"
+    );
 }

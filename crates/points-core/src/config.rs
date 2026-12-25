@@ -462,11 +462,17 @@ mod tests {
         );
         assert!(Config::parse("[device.a]\nsnk = []").is_err());
         assert!(Config::parse("[workspaces]\nto = \"nope\"").is_err());
-        assert!(Config::parse("[[rule]]\nto = \"x\"").unwrap_err().contains("matches nothing"));
         assert!(
-            Config::parse("[device.d]\nsink = [\"d\"]\n[[rule]]\napp = \"zoom\"\ninput = true\nto = \"d\"")
+            Config::parse("[[rule]]\nto = \"x\"")
                 .unwrap_err()
-                .contains("source")
+                .contains("matches nothing")
+        );
+        assert!(
+            Config::parse(
+                "[device.d]\nsink = [\"d\"]\n[[rule]]\napp = \"zoom\"\ninput = true\nto = \"d\""
+            )
+            .unwrap_err()
+            .contains("source")
         );
         let c = Config::parse("[device.agents]\nsink = [\"agents_mute\"]\nsilent = true").unwrap();
         assert_eq!(c.workspaces.sink_key(&c), Some("agents"));
