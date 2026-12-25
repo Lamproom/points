@@ -174,6 +174,10 @@ pub struct Snapshot {
     /// A meeting is on air: Logbook records one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub meeting: bool,
+    /// What is wrong for the meeting Timetable says starts soon ("Standup
+    /// at 14:00: the mic is muted").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight: Option<String>,
 }
 
 impl Snapshot {
@@ -192,6 +196,9 @@ impl Snapshot {
         }
         if self.meeting && self.input().is_some_and(|i| i.muted) {
             return Some("You're muted, and a meeting is on air".into());
+        }
+        if let Some(p) = &self.preflight {
+            return Some(p.clone());
         }
         let out = match self.output() {
             None => Some("No output device".to_string()),
@@ -265,6 +272,8 @@ pub struct World<'a> {
     pub config_error: Option<String>,
     pub live: bool,
     pub meeting: bool,
+    /// The meeting Timetable says starts soon.
+    pub upcoming: Option<&'a crate::preflight::Upcoming>,
 }
 
 fn endpoint(w: &World, n: &Node, class: Class) -> Endpoint {
@@ -370,9 +379,14 @@ pub fn build(w: World) -> Snapshot {
     let nowhere = nowhere(&mut apps, &outputs);
     let out = outputs.iter().find(|e| e.default);
     let mic_muted = inputs.iter().any(|e| e.default && e.muted);
+    let preflight = w.upcoming.and_then(|up| {
+        let wrong = crate::preflight::problem(w.cfg, &outputs, &inputs)?;
+        let at = crate::journal::clock(up.start.max(0) as u64 * 1000);
+        Some(format!("{} at {at}: {wrong}", up.title))
+    });
     let level = if !w.live {
         Level::Offline
-    } else if w.meeting && mic_muted {
+    } else if (w.meeting && mic_muted) || preflight.is_some() {
         Level::Amber
     } else {
         match out {
@@ -394,6 +408,7 @@ pub fn build(w: World) -> Snapshot {
         config_error: w.config_error,
         live: w.live,
         meeting: w.meeting,
+        preflight,
         nowhere,
         start_muted: w
             .stored
@@ -560,6 +575,7 @@ mod tests {
             config_error: None,
             live: true,
             meeting: false,
+            upcoming: None,
         });
         let labels: Vec<&str> = s.outputs.iter().map(|e| e.label.as_str()).collect();
         assert_eq!(&labels[..3], &["Agents", "Arctis", "Desk"]);

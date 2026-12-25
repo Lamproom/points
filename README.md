@@ -68,7 +68,9 @@ replaces all four.
   anywhere else, and never touches a mute you set yourself.
 - **Meetings.** While [Logbook](https://github.com/Lamproom/logbook)
   records a meeting, sound and the mic go to your meeting devices and come
-  back after, and the lamp turns amber if the mic is muted meanwhile.
+  back after, and the lamp turns amber if the mic is muted meanwhile. Before
+  a [Timetable](https://github.com/Lamproom/timetable) meeting with a link
+  it checks your meeting devices are on and the mic is not muted.
 - **Music ducks under a call.** While a voice stream plays (the
   Communication role, or the apps you name), music turns down to 30% of
   its volume and comes back after, unless you turned it meanwhile.

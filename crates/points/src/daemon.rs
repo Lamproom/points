@@ -45,6 +45,8 @@ pub struct State {
     seen: BTreeSet<u32>,
     /// Logbook records a meeting.
     on_air: bool,
+    /// The meeting Timetable says starts soon, for the pre-flight check.
+    upcoming: Option<points_core::preflight::Upcoming>,
     /// Where output and input were when the meeting moved them, and where
     /// it moved them to (node names), to go back after. A pick or a route
     /// move meanwhile forgets it.
@@ -179,6 +181,7 @@ fn snapshot(st: &State) -> Snapshot {
         config_error: st.cfg_error.clone(),
         live: st.live,
         meeting: st.on_air,
+        upcoming: st.upcoming.as_ref(),
     })
 }
 
@@ -371,6 +374,33 @@ fn logbook_thread(d: Shared) {
         let mut st = d.lock();
         if on != st.on_air {
             meeting_route(&d, &mut st, on);
+            react(&d, &mut st);
+        }
+    })
+}
+
+/// Timetable's bar lines: while it says a meeting is `soon` or `now`, ask
+/// its snapshot which, for the pre-flight check.
+fn timetable_thread(d: Shared) {
+    if !d.lock().cfg.meeting.timetable {
+        return;
+    }
+    crate::peers::follow("timetable", |line| {
+        let alt = line
+            .as_ref()
+            .and_then(|l| l.get("alt"))
+            .and_then(|a| a.as_str())
+            .unwrap_or("");
+        let up = if matches!(alt, "soon" | "now") {
+            crate::peers::ask("timetable", r#"{"cmd":"snapshot"}"#)
+                .and_then(|r| r.get("snapshot").cloned())
+                .and_then(|s| points_core::preflight::next_meeting(&s, 15 * 60))
+        } else {
+            None
+        };
+        let mut st = d.lock();
+        if st.upcoming != up {
+            st.upcoming = up;
             react(&d, &mut st);
         }
     })
@@ -1563,6 +1593,7 @@ pub fn run() -> Result<i32> {
             said: points_core::rules::Said::new(),
             asked: saved.asked_mutes,
             on_air: false,
+            upcoming: None,
             before_meeting: BTreeMap::new(),
             ducked: points_core::duck::Now::new(),
             owed: saved.ducked_apps,
@@ -1606,6 +1637,7 @@ pub fn run() -> Result<i32> {
         presence_thread,
         wireplumber_thread,
         logbook_thread,
+        timetable_thread,
     ] {
         let d = d.clone();
         std::thread::spawn(move || f(d));

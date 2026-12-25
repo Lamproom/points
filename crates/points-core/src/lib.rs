@@ -10,6 +10,7 @@ pub mod graph;
 pub mod journal;
 pub mod model;
 pub mod paths;
+pub mod preflight;
 pub mod protocol;
 pub mod route;
 pub mod rules;

@@ -147,6 +147,18 @@ muted, the lamp is amber: "You're muted, and a meeting is on air". A mute
 is applied inside PipeWire before any capture sees the signal, so Points
 cannot hear you talk into it; it warns on the mute itself.
 
+**Pre-flight.** Points subscribes to Timetable's bar lines the same way.
+While one's `alt` is `soon` or `now` it asks Timetable for its snapshot
+(`{"cmd":"snapshot"}`) and takes the first timed event with a link that
+is not your own time, not joined yet, and starts within 15 minutes or
+started less than 5 minutes ago (`preflight::next_meeting`). For it, the
+`[meeting]` devices must have one that is on and can be heard (without a
+list, the default output and input), and the default mic must not be
+muted; otherwise the lamp is amber with why: "Standup at 14:00: Arctis is
+off, the mic is muted" (the snapshot's `preflight`, also in `points
+status`). It clears when the bar leaves `soon` and `now`. `[meeting]
+timetable = false` turns it off.
+
 ## Workspace holds
 
 `wsmute::reconcile` runs on every change. A playback stream belongs to a

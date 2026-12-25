@@ -350,3 +350,56 @@ timetable = false
     d.wait_for(|| d.run(&["why"]).contains("the meeting is over"));
     d.wait_for(|| d.wpctl().ends_with("set-default 83\n"));
 }
+
+#[test]
+fn a_meeting_soon_with_its_device_off_turns_the_lamp_amber() {
+    let config = r#"
+[device.desk]
+name = "Desk"
+sink = ["alsa_output.usb-Focusrite_Scarlett_Solo_4th_Gen_*HiFi__Line1__sink"]
+[device.tv]
+name = "TV"
+sink = ["alsa_output.nothing-here*"]
+[route]
+output = ["desk"]
+[meeting]
+output = ["tv"]
+logbook = false
+"#;
+    let d = Desk::build("preflight", "", &[], config, &|dir| {
+        // Timetable: says soon, and its snapshot has a meeting with a link.
+        let listener =
+            std::os::unix::net::UnixListener::bind(dir.join("peers/timetable.sock")).unwrap();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            let mut held = vec![];
+            for s in listener.incoming() {
+                let mut s = s.unwrap();
+                let mut first = String::new();
+                std::io::BufReader::new(s.try_clone().unwrap())
+                    .read_line(&mut first)
+                    .unwrap();
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                if first.contains("subscribe") {
+                    s.write_all(b"{\"text\":\"Standup in 7m\",\"alt\":\"soon\",\"class\":[\"soon\"]}\n")
+                        .unwrap();
+                    held.push(s);
+                } else {
+                    let reply = format!(
+                        r#"{{"ok":true,"snapshot":{{"now":{now}.0,"events":[{{"uid":"s","title":"Standup","start":{},"end":{},"link":"https://zoom.us/j/1"}}]}}}}"#,
+                        now + 420,
+                        now + 1320
+                    );
+                    s.write_all(reply.as_bytes()).unwrap();
+                    s.write_all(b"\n").unwrap();
+                }
+            }
+        });
+    });
+    d.wait_for(|| d.run(&["status", "--json"]).contains("\"amber\""));
+    let status = d.run(&["status", "--json"]);
+    assert!(status.contains("Standup at") && status.contains("TV is off"), "{status}");
+}

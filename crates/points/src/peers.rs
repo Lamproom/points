@@ -32,6 +32,18 @@ pub fn follow(app: &str, mut each: impl FnMut(Option<serde_json::Value>)) -> ! {
     }
 }
 
+/// One request to `app`'s daemon and its reply, at most 2 seconds.
+pub fn ask(app: &str, request: &str) -> Option<serde_json::Value> {
+    let mut s = UnixStream::connect(points_core::paths::peer_socket(app)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    s.set_write_timeout(Some(Duration::from_secs(2))).ok()?;
+    s.write_all(request.as_bytes()).ok()?;
+    s.write_all(b"\n").ok()?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).ok()?;
+    serde_json::from_str(&line).ok()
+}
+
 /// A bar line's classes, whether waybar's list or one string.
 pub fn classes(line: &serde_json::Value) -> Vec<String> {
     match line.get("class") {

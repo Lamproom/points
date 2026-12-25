@@ -634,6 +634,7 @@ fn status(json: bool) -> Result<i32> {
     if json {
         let v = serde_json::json!({
             "level": s.level.as_str(),
+            "why": s.amber_reason(),
             "live": s.live,
             "output": s.output().map(|e| &e.label),
             "input": s.input().map(|e| &e.label),
@@ -645,7 +646,13 @@ fn status(json: bool) -> Result<i32> {
         return Ok(0);
     }
     let line = |k: &str, v: String| println!("{k:<18}{v}");
-    line("lamp", s.level.as_str().into());
+    line(
+        "lamp",
+        match s.amber_reason() {
+            Some(why) => format!("{} ({why})", s.level.as_str()),
+            None => s.level.as_str().into(),
+        },
+    );
     line(
         "pipewire",
         if s.live { "read" } else { "not read yet" }.into(),
