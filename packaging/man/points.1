@@ -41,6 +41,9 @@ Send one app's stream to another output (or, for an app that records, input), by
 .BR listen " [on|off] [\fIAPP\fR]"
 Play the apps held on a muted workspace (or one of them) on the real output: \fBon\fR when a key is pressed, \fBoff\fR when it is released. The drawer's hold-to-listen button on a held app does the same.
 .TP
+.BR rules " [test]"
+List the \fB[[rule]]\fRs. \fBtest\fR replays them against what plays now and every app in the route log, and prints where each would go.
+.TP
 .BR ls " [" \-\-json ]
 Outputs, inputs and the apps playing.
 .TP

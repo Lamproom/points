@@ -43,6 +43,8 @@ pub struct State {
     picks: BTreeMap<String, String>,
     /// Streams whose arrival was seen, so a pick moves each one once.
     seen: BTreeSet<u32>,
+    /// What the `[[rule]]`s said about each stream last time.
+    said: points_core::rules::Said,
     log: VecDeque<LogLine>,
     /// The silent sink is the output because you picked it.
     picked_silent: bool,
@@ -260,8 +262,58 @@ fn react(d: &Shared, st: &mut State) {
         st.present = now;
         mute_workspaces(d, st);
         follow_picks(d, st);
+        apply_rules(d, st);
     }
     refresh(st);
+}
+
+/// The `[[rule]]`s, on the streams Points does not already hold or send
+/// somewhere you asked.
+fn apply_rules(d: &Shared, st: &mut State) {
+    if st.cfg.rules.is_empty() {
+        return;
+    }
+    use points_core::rules;
+    let streams: Vec<rules::Seen> = st
+        .graph
+        .nodes
+        .values()
+        .filter(|n| n.is(Class::Playback) || n.is(Class::Capture))
+        .filter(|n| !st.ledger.ours.contains(&n.id) && !st.picks.contains_key(n.app_name()))
+        .map(|n| rules::Seen {
+            id: n.id,
+            app: n.app_name().to_string(),
+            role: n.role.clone(),
+            workspace: st
+                .graph
+                .stream_pid(n)
+                .and_then(|pid| wsmute::owner(pid, &st.windows, &wsmute::Proc))
+                .and_then(|spots| spots.first().cloned())
+                .unwrap_or_default(),
+            capture: n.is(Class::Capture),
+        })
+        .collect();
+    let sends = rules::decide(&st.cfg, &streams, &mut st.said);
+    for s in sends {
+        let rule = rules::describe(&st.cfg.rules[s.rule]);
+        let n = s.rule + 1;
+        let Some(key) = s.to else {
+            log(st, "rule", &s.app, &format!("rule {n} ({rule}) no longer applies"));
+            exec(d, Cmd::Target(s.id, None), &format!("moving {}", s.app));
+            continue;
+        };
+        let class = if st.cfg.rules[s.rule].input {
+            Class::Source
+        } else {
+            Class::Sink
+        };
+        let Some(dev) = route::node_of(&st.cfg, &st.graph, &key, class) else {
+            continue;
+        };
+        let (name, label) = (dev.name.clone(), route::short(&st.cfg, Some(&key), Some(dev)));
+        log(st, "rule", &s.app, &format!("to {label} by rule {n} ({rule})"));
+        exec(d, Cmd::Target(s.id, Some(name)), &format!("moving {}", s.app));
+    }
 }
 
 /// A new stream of an app you sent somewhere goes there too. Acts on the
@@ -1126,6 +1178,7 @@ pub fn run() -> Result<i32> {
             muted,
             picks: saved.app_outputs,
             seen: BTreeSet::new(),
+            said: points_core::rules::Said::new(),
             log: journal::read(&paths::route_log(), journal::KEEP).into(),
             picked_silent: false,
             moved: BTreeMap::new(),

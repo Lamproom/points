@@ -95,6 +95,7 @@ points next [--input]             switch to the next device that is on
 points mute-workspace [WS]        mute or unmute a workspace's apps (the focused one)
 points move APP [DEVICE|default]  send one app to another output (or input), remembered for its next stream
 points listen [on|off] [APP]      play held apps (a muted workspace's) on the real output while held: bind on to a key's press and off to its release
+points rules [test]               the [[rule]]s; test replays them against what plays now and the apps in the log
 points ls [--json]                outputs, inputs and the apps playing
 points why [N] [--json]           the route log
 points status [--json]            the daemon, the lamp and the headset's source
@@ -169,6 +170,10 @@ silent = true         # never a fallback; amber while it is the output
 
 [route]
 output = ["arctis", "desk"]   # the first one that is on wins
+
+[[rule]]
+app = "spotify*"              # app name, media role or workspace
+to = "desk"                   # sent there when it starts; `points rules test`
 ```
 
 ## Coming next

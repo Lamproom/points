@@ -91,6 +91,27 @@ seconds. Every move is logged and shows the pop-up with its reason.
 
 A `silent` device can never be in `route.output`: the config is refused.
 
+## Stream rules
+
+`[[rule]]` entries send a stream to a device by `app` (its
+`application.name`, else its binary; `*` globs, any case), `role`
+(`media.role`) and `workspace` (its window's, by id or name); every key
+given must match, `input = true` makes it a rule for recording apps, and
+`to` names a device key with a sink (or source). The config is refused
+when a rule matches nothing or sends to a device without one.
+
+`rules::decide` runs on every change over the streams Points does not
+already hold (a muted workspace) or send where you asked (`points move`).
+It acts on changes: a stream moves when it arrives and a rule matches,
+when a different rule matches than before (its window moved), and back to
+the default when none matches any more. A stream you moved since stays.
+Each move is logged as `rule` with the rule's number and words.
+
+`points rules test` prints the rules, then for each stream playing now the
+rule that matches (or that it is held or sent by you), then for each app in
+the route log the rule its name alone matches, "maybe" when the rule also
+needs a role or a workspace the log does not keep.
+
 ## Workspace holds
 
 `wsmute::reconcile` runs on every change. A playback stream belongs to a

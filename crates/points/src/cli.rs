@@ -30,6 +30,8 @@ Usage:
   points listen [on|off] [APP]      play held apps (a muted workspace's) on the
                                     real output while held: bind on to a key's
                                     press and off to its release
+  points rules [test]               the [[rule]]s; test replays them against
+                                    what plays now and the apps in the log
   points ls [--json]                outputs, inputs and the apps playing
   points why [N] [--json]           the route log: what moved, and why
   points status [--json]            the daemon, the lamp and the headset's source
@@ -141,6 +143,7 @@ pub fn run(args: &[String]) -> Result<i32> {
         Some("mute-workspace") => said(&Request::MuteWorkspace {
             workspace: words(rest, &[]).first().cloned(),
         }),
+        Some("rules") => rules(rest),
         Some("ls" | "list") => ls(flag(rest, "--json")),
         Some("why" | "log") => why(rest),
         Some("status") => status(flag(rest, "--json")),
@@ -308,6 +311,115 @@ fn ls(json: bool) -> Result<i32> {
             };
             writeln!(out, "    {:>4}  {} {vol}{muted}{target}{ws}", a.id, a.app)?;
         }
+    }
+    Ok(0)
+}
+
+/// `points rules`: the `[[rule]]`s; `points rules test` replays them
+/// against what plays now and the apps in the route log.
+fn rules(args: &[String]) -> Result<i32> {
+    use points_core::rules::{self, Seen};
+    let (cfg, err) = Config::load();
+    if let Some(e) = err {
+        return Err(anyhow!("the config is broken: {e}"));
+    }
+    let mut out = std::io::stdout().lock();
+    if cfg.rules.is_empty() {
+        writeln!(out, "No [[rule]] in {}.", paths::tilde(&paths::config_file()))?;
+        return Ok(0);
+    }
+    for (i, r) in cfg.rules.iter().enumerate() {
+        writeln!(out, "{:>3}. {}", i + 1, rules::describe(r))?;
+    }
+    match words(args, &[]).first().map(String::as_str) {
+        None | Some("ls") => return Ok(0),
+        Some("test") => {}
+        Some(other) => return Err(anyhow!("usage: points rules [test], not `{other}`")),
+    }
+    let label = |key: &str| {
+        cfg.device
+            .get(key)
+            .map(|d| d.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| key.to_string())
+    };
+    writeln!(out, "\nPlaying now:")?;
+    match points_core::transport::daemon_alive().then(snapshot) {
+        Some(Ok(s)) if !s.apps.is_empty() => {
+            for a in &s.apps {
+                let seen = Seen {
+                    id: a.id,
+                    app: a.app.clone(),
+                    role: a.role.clone(),
+                    workspace: a.workspace.iter().cloned().collect(),
+                    capture: a.capture,
+                };
+                let mut about = vec![];
+                if let Some(ws) = &a.workspace {
+                    about.push(format!("ws {ws}"));
+                }
+                if !a.role.is_empty() {
+                    about.push(format!("role {}", a.role));
+                }
+                let now = a.target.as_deref().unwrap_or("nothing");
+                let verdict = if a.held {
+                    "held by a muted workspace".to_string()
+                } else if let Some(p) = &a.pinned {
+                    format!("sent to {p} by you")
+                } else {
+                    match rules::first(&cfg, &seen) {
+                        Some(i) => format!("rule {}: to {}", i + 1, label(&cfg.rules[i].to)),
+                        None => "no rule".into(),
+                    }
+                };
+                writeln!(
+                    out,
+                    "  {}{}: {verdict} (on {now})",
+                    a.app,
+                    if about.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", about.join(", "))
+                    }
+                )?;
+            }
+        }
+        Some(Ok(_)) => writeln!(out, "  nothing")?,
+        _ => writeln!(out, "  the daemon is not running")?,
+    }
+    // The route log knows apps by name only: a rule that also needs a role
+    // or a workspace can only maybe apply.
+    let mut apps: Vec<String> = vec![];
+    for l in journal::read(&paths::route_log(), journal::KEEP) {
+        if matches!(l.kind.as_str(), "move" | "rule" | "ws" | "mute")
+            && !l.what.starts_with("workspace ")
+            && !apps.contains(&l.what)
+        {
+            apps.push(l.what);
+        }
+    }
+    writeln!(out, "\nApps in the route log:")?;
+    if apps.is_empty() {
+        writeln!(out, "  none yet")?;
+    }
+    for app in &apps {
+        let mut verdict = "no rule".to_string();
+        for (i, r) in cfg.rules.iter().enumerate() {
+            match rules::by_name(r, app) {
+                Some(false) => continue,
+                Some(true) => verdict = format!("rule {}: to {}", i + 1, label(&r.to)),
+                None => {
+                    verdict = format!(
+                        "maybe rule {} (to {}), by its {}",
+                        i + 1,
+                        label(&r.to),
+                        if r.role.is_empty() { "workspace" } else { "role" }
+                    )
+                }
+            }
+            break;
+        }
+        writeln!(out, "  {app}: {verdict}")?;
     }
     Ok(0)
 }
@@ -671,6 +783,8 @@ mod tests {
             "listen",
             "on",
             "off",
+            "rules",
+            "test",
             "ls",
             "why",
             "status",

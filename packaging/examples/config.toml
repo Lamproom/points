@@ -40,6 +40,20 @@ source = ["alsa_input.usb-Blue_Microphones_Yeti*"]
 output = ["headset", "speakers", "tv"]
 input = ["mic"]
 
+# Rules send one app's stream to a device by its app name (`*` globs, any
+# case), media role or the workspace of its window; every key given must
+# match, and the first rule that does wins. A stream moves when it arrives
+# or when what the rules say about it changes; moved by hand, it stays.
+# `points rules test` shows where each would go. Recording apps take
+# `input = true` and a device with a source.
+[[rule]]
+app = "spotify*"
+to = "speakers"
+
+[[rule]]
+workspace = "5"                  # whatever plays on workspace 5
+to = "tv"
+
 [presence]
 coupler = "coupler"              # run as `coupler watch --json`
 fallback = "headsetcontrol"      # when Coupler is away; "" for none

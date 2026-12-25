@@ -11,6 +11,7 @@ pub mod model;
 pub mod paths;
 pub mod protocol;
 pub mod route;
+pub mod rules;
 pub mod transport;
 pub mod waybar;
 pub mod wsmute;

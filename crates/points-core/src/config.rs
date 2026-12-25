@@ -61,6 +61,24 @@ pub struct RouteConfig {
     pub input: Vec<String>,
 }
 
+/// `[[rule]]`: sends a stream to a device by its app, media role or
+/// workspace. Every key given must match; the first rule that does wins.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Rule {
+    /// The app's name (`application.name`, else its binary), `*` globs,
+    /// any case.
+    pub app: String,
+    /// `media.role`: Music, Movie, Game, Communication, Notification...
+    pub role: String,
+    /// The workspace (id or name) its window is on.
+    pub workspace: String,
+    /// For apps that record: send them to an input instead.
+    pub input: bool,
+    /// The device key it goes to.
+    pub to: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PresenceConfig {
@@ -201,6 +219,8 @@ pub struct ThemeConfig {
 pub struct Config {
     pub device: BTreeMap<String, DeviceConfig>,
     pub route: RouteConfig,
+    #[serde(rename = "rule", skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<Rule>,
     pub presence: PresenceConfig,
     pub workspaces: WorkspacesConfig,
     pub volume: VolumeConfig,
@@ -253,6 +273,29 @@ impl Config {
             if !c.device.contains_key(key) {
                 return Err(format!(
                     "[route] names `{key}`, which no [device.{key}] defines"
+                ));
+            }
+        }
+        for (i, r) in c.rules.iter().enumerate() {
+            let n = i + 1;
+            if r.app.is_empty() && r.role.is_empty() && r.workspace.is_empty() {
+                return Err(format!(
+                    "rule {n} matches nothing: give it an app, a role or a workspace"
+                ));
+            }
+            let has = c.device.get(&r.to).is_some_and(|d| {
+                if r.input {
+                    !d.source.is_empty()
+                } else {
+                    !d.sink.is_empty()
+                }
+            });
+            if !has {
+                return Err(format!(
+                    "rule {n} sends to `{}`, which needs a [device.{}] with a {}",
+                    r.to,
+                    r.to,
+                    if r.input { "source" } else { "sink" }
                 ));
             }
         }
@@ -322,6 +365,12 @@ mod tests {
         );
         assert!(Config::parse("[device.a]\nsnk = []").is_err());
         assert!(Config::parse("[workspaces]\nto = \"nope\"").is_err());
+        assert!(Config::parse("[[rule]]\nto = \"x\"").unwrap_err().contains("matches nothing"));
+        assert!(
+            Config::parse("[device.d]\nsink = [\"d\"]\n[[rule]]\napp = \"zoom\"\ninput = true\nto = \"d\"")
+                .unwrap_err()
+                .contains("source")
+        );
         let c = Config::parse("[device.agents]\nsink = [\"agents_mute\"]\nsilent = true").unwrap();
         assert_eq!(c.workspaces.sink_key(&c), Some("agents"));
         let c = Config::parse(

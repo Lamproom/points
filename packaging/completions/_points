@@ -13,6 +13,7 @@ _points() {
         'mute-workspace:mute or unmute the apps on a workspace'
         'move:send one app to another device'
         'listen:hold to listen to held apps'
+        'rules:routing rules and their replay'
         'ls:outputs, inputs and apps'
         'why:the route log'
         'status:the daemon and the lamp'
@@ -31,6 +32,7 @@ _points() {
         pick|next) _arguments '--input[the mic]' ;;
         move) _arguments 'default' ;;
         listen) _arguments 'on' 'off' ;;
+        rules) _arguments 'test' ;;
         ls|status|why) _arguments '--json[JSON output]' ;;
     esac
 }
