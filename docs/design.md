@@ -159,6 +159,26 @@ changes them. Both they and the ledger's apps are kept in
 workspace-mute.py's `~/.local/state/workspace-mute/` instead, if it is
 there.
 
+## Apps that start muted
+
+WirePlumber keeps each app's last volume and mute in
+`~/.local/state/wireplumber/stream-properties` and gives its next stream the
+same. Points reads that file (never writes it) at start and on inotify, and
+the snapshot's `start_muted` lists the entries with `mute: true`, under
+`application.name`, `application.id` or `media.role`. `by` says who muted
+it when Points knows: `workspace` (its ledger: a muted workspace, before
+holds sent apps to the silent sink) or `you` (an app muted through Points,
+kept in `state.json` as `asked_mutes`). The drawer lists them under the
+mixer as "Starts muted", and `points muted` prints them.
+
+`points unmute APP` and the drawer's Unmute clear one. WirePlumber keeps
+its state in memory and saves it over the file, so editing the file would
+not stick: Points plays a silent stream (`pw-cat` from `/dev/zero`, or a
+recording for an input entry) under the same key and value, waits for
+WirePlumber to restore the mute on it, unmutes it with `wpctl`, gives
+WirePlumber a moment to save, and stops it, within 6 seconds. The app's
+streams playing now are unmuted too, and it leaves the ledger.
+
 ## Moving one app
 
 `points move APP DEVICE` and the device chip on an app's row in the
@@ -193,7 +213,8 @@ Requests (`cmd`): `ping`, `snapshot`, `subscribe` (`kind`: `bar` or
 `board`), `toggle` and `show` (`anchor`, `session`, `view`), `hide`,
 `volume` (`target`, `change`, `osd`), `mute` (`target`, `on`, `osd`),
 `pick` (`input`, `name`), `cycle` (`input`), `move` (`app`, `to`),
-`listen` (`app`, `on`), `mute_workspace` (`workspace`), `quit`.
+`listen` (`app`, `on`), `unmute` (`app`), `mute_workspace` (`workspace`),
+`quit`.
 
 A `target` is `{"kind": "output"}`, `{"kind": "input"}` or
 `{"kind": "node", "id": N}`; a `change` is `{"kind": "step", "by": 5}` or

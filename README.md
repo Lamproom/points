@@ -96,6 +96,8 @@ points mute-workspace [WS]        mute or unmute a workspace's apps (the focused
 points move APP [DEVICE|default]  send one app to another output (or input), remembered for its next stream
 points listen [on|off] [APP]      play held apps (a muted workspace's) on the real output while held: bind on to a key's press and off to its release
 points rules [test]               the [[rule]]s; test replays them against what plays now and the apps in the log
+points muted [--json]             the apps WirePlumber will start muted
+points unmute APP                 let an app start unmuted again: clears the mute WirePlumber stored for it
 points ls [--json]                outputs, inputs and the apps playing
 points why [N] [--json]           the route log
 points status [--json]            the daemon, the lamp and the headset's source

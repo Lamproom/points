@@ -115,6 +115,23 @@ pub struct App {
     pub pinned: Option<String>,
 }
 
+/// An app WirePlumber will start muted: its `stream-properties` entry says
+/// so.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct StartMuted {
+    /// The app's name (or role) it is stored under.
+    pub app: String,
+    /// `application.name`, `application.id` or `media.role`.
+    pub key: String,
+    /// Its recording stream, not its playing one.
+    pub input: bool,
+    /// Who muted it, when Points knows: `workspace` (a muted workspace,
+    /// before holds sent apps to the silent sink) or `you` (muted through
+    /// Points). Empty: some other mixer.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
+}
+
 /// One line of the route log.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct LogLine {
@@ -148,6 +165,9 @@ pub struct Snapshot {
     /// asleep, or nothing. Held apps are left out: that is on purpose.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nowhere: Vec<String>,
+    /// The apps WirePlumber will start muted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_muted: Vec<StartMuted>,
 }
 
 impl Snapshot {
@@ -220,6 +240,10 @@ pub struct World<'a> {
     pub present: &'a Present,
     pub windows: &'a Windows,
     pub ledger: &'a Ledger,
+    /// Apps muted through Points at your word (the drawer, `points mute`).
+    pub asked: &'a BTreeSet<String>,
+    /// WirePlumber's stored mutes.
+    pub stored: &'a [crate::wpstate::Stored],
     pub listening: &'a BTreeSet<u32>,
     pub muted: &'a BTreeSet<String>,
     pub procs: &'a dyn Procs,
@@ -354,6 +378,23 @@ pub fn build(w: World) -> Snapshot {
         config_error: w.config_error,
         live: w.live,
         nowhere,
+        start_muted: w
+            .stored
+            .iter()
+            .filter(|st| st.mute)
+            .map(|st| StartMuted {
+                app: st.value.clone(),
+                key: st.key.clone(),
+                input: st.input,
+                by: if w.ledger.apps.contains(&st.value) {
+                    "workspace".into()
+                } else if w.asked.contains(&st.value) {
+                    "you".into()
+                } else {
+                    String::new()
+                },
+            })
+            .collect(),
     }
 }
 
@@ -490,6 +531,8 @@ mod tests {
             present: &present,
             windows: &Windows::new(),
             ledger: &Ledger::default(),
+            asked: &BTreeSet::new(),
+            stored: &[],
             listening: &BTreeSet::new(),
             muted: &["10".to_string()].into(),
             procs: &NoProcs,

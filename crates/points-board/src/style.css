@@ -139,3 +139,7 @@ popover.devices-menu button.menu-item {
 }
 popover.devices-menu button.menu-item:hover { background: @ba_tile_hover; }
 popover.devices-menu button.menu-item.active { color: @ba_accent; font-weight: bold; }
+
+/* ---- apps WirePlumber will start muted ---- */
+.card.stored { padding: 6px 10px; }
+.card.stored .row-icon { color: @ba_dim; }

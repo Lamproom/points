@@ -32,6 +32,9 @@ Usage:
                                     press and off to its release
   points rules [test]               the [[rule]]s; test replays them against
                                     what plays now and the apps in the log
+  points muted [--json]             the apps WirePlumber will start muted
+  points unmute APP                 let an app start unmuted again: clears the
+                                    mute WirePlumber stored for it
   points ls [--json]                outputs, inputs and the apps playing
   points why [N] [--json]           the route log: what moved, and why
   points status [--json]            the daemon, the lamp and the headset's source
@@ -144,6 +147,14 @@ pub fn run(args: &[String]) -> Result<i32> {
             workspace: words(rest, &[]).first().cloned(),
         }),
         Some("rules") => rules(rest),
+        Some("muted") => muted(flag(rest, "--json")),
+        Some("unmute") => {
+            let app = words(rest, &[]).join(" ");
+            if app.is_empty() {
+                return Err(anyhow!("usage: points unmute APP (see points muted)"));
+            }
+            said(&Request::Unmute { app })
+        }
         Some("ls" | "list") => ls(flag(rest, "--json")),
         Some("why" | "log") => why(rest),
         Some("status") => status(flag(rest, "--json")),
@@ -312,6 +323,36 @@ fn ls(json: bool) -> Result<i32> {
             writeln!(out, "    {:>4}  {} {vol}{muted}{target}{ws}", a.id, a.app)?;
         }
     }
+    Ok(0)
+}
+
+/// `points muted`: the apps WirePlumber will start muted.
+fn muted(json: bool) -> Result<i32> {
+    let s = snapshot()?;
+    let mut out = std::io::stdout().lock();
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&s.start_muted)?)?;
+        return Ok(0);
+    }
+    if s.start_muted.is_empty() {
+        writeln!(out, "WirePlumber starts no app muted.")?;
+        return Ok(0);
+    }
+    for m in &s.start_muted {
+        let by = match m.by.as_str() {
+            "workspace" => " (Points muted it on a muted workspace)",
+            "you" => " (you muted it in Points)",
+            _ => "",
+        };
+        let what = if m.input { " recording" } else { "" };
+        let key = if m.key == "application.name" {
+            String::new()
+        } else {
+            format!(" [{}]", m.key)
+        };
+        writeln!(out, "  {}{what}{key}{by}", m.app)?;
+    }
+    writeln!(out, "`points unmute APP` lets one start unmuted again.")?;
     Ok(0)
 }
 
@@ -785,6 +826,9 @@ mod tests {
             "off",
             "rules",
             "test",
+            "muted",
+            "--json",
+            "unmute",
             "ls",
             "why",
             "status",

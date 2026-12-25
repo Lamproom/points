@@ -168,6 +168,9 @@ pub struct Board {
     view: Cell<View>,
     pages: gtk::Stack,
     mixer: gtk::Box,
+    /// Under the mixer: the apps WirePlumber will start muted.
+    stored: gtk::Box,
+    stored_sig: RefCell<String>,
     devices: gtk::Box,
     log: gtk::Box,
     panel: gtk::Box,
@@ -206,13 +209,17 @@ impl Board {
             b
         };
         let (mixer, devices, log) = (page(), page(), page());
+        let stored = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let mixer_page = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        mixer_page.append(&mixer);
+        mixer_page.append(&stored);
         let pages = gtk::Stack::new();
         pages.set_vhomogeneous(false);
         pages.set_interpolate_size(true);
         pages.set_transition_type(gtk::StackTransitionType::Crossfade);
         pages.set_transition_duration(120);
         for (v, b) in [
-            (View::Mixer, &mixer),
+            (View::Mixer, &mixer_page),
             (View::Devices, &devices),
             (View::Log, &log),
         ] {
@@ -266,6 +273,8 @@ impl Board {
             view: Cell::new(View::Mixer),
             pages,
             mixer,
+            stored,
+            stored_sig: RefCell::new(String::new()),
             devices,
             log,
             panel,
@@ -607,6 +616,7 @@ impl Board {
                     .append(&widgets::empty("Nothing is playing. Every app that plays or records shows up here with its workspace."));
             }
         }
+        self.render_stored(s);
         let rows = self.rows.borrow();
         for r in rows.iter() {
             if let Some(e) = s.outputs.iter().chain(&s.inputs).find(|e| e.id == r.id) {
@@ -614,6 +624,61 @@ impl Board {
             } else if let Some(a) = s.apps.iter().find(|a| a.id == r.id) {
                 self.update_app_row(r, a);
             }
+        }
+    }
+
+    /// The apps WirePlumber will start muted, each with an Unmute that
+    /// clears its stored mute.
+    fn render_stored(&self, s: &Snapshot) {
+        let sig = serde_json::to_string(&s.start_muted).unwrap_or_default();
+        if *self.stored_sig.borrow() == sig {
+            return;
+        }
+        *self.stored_sig.borrow_mut() = sig;
+        widgets::clear(&self.stored);
+        if s.start_muted.is_empty() {
+            return;
+        }
+        self.stored.append(&label("STARTS MUTED", &["section"]));
+        for m in &s.start_muted {
+            let name = label(&m.app, &["row-name"]);
+            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            name.set_hexpand(true);
+            let by = match m.by.as_str() {
+                "workspace" => "a muted workspace",
+                "you" => "you, in Points",
+                _ => "",
+            };
+            let mut aside = vec![];
+            if m.input {
+                aside.push("recording".to_string());
+            }
+            if !by.is_empty() {
+                aside.push(format!("by {by}"));
+            }
+            let aside_l = label(&aside.join(" \u{b7} "), &["dim", "row-aside"]);
+            let btn = gtk::Button::with_label("unmute");
+            btn.add_css_class("flat-chip");
+            btn.set_focus_on_click(false);
+            btn.set_valign(gtk::Align::Center);
+            describe(
+                &btn,
+                &format!("Let {} start unmuted: clears WirePlumber's stored mute", m.app),
+            );
+            let (tx, app) = (self.tx.clone(), m.app.clone());
+            btn.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                b.set_label("clearing");
+                send_with(&tx, Request::Unmute { app: app.clone() });
+            });
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            row.add_css_class("card");
+            row.add_css_class("stored");
+            row.append(&label("\u{f075f}", &["row-icon"]));
+            row.append(&name);
+            row.append(&aside_l);
+            row.append(&btn);
+            self.stored.append(&row);
         }
     }
 

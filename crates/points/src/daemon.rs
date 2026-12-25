@@ -43,6 +43,12 @@ pub struct State {
     picks: BTreeMap<String, String>,
     /// Streams whose arrival was seen, so a pick moves each one once.
     seen: BTreeSet<u32>,
+    /// Apps muted through Points at your word, kept in state.json.
+    asked: BTreeSet<String>,
+    /// WirePlumber's stored stream settings (`stream-properties`).
+    stored: Vec<points_core::wpstate::Stored>,
+    /// Stored mutes being cleared now, by app name.
+    clearing: BTreeSet<String>,
     /// WirePlumber's fallback stack for outputs, configured default first.
     wp_stack: Vec<String>,
     /// When the fallback stack was last put right, so a stack WirePlumber
@@ -150,6 +156,8 @@ fn snapshot(st: &State) -> Snapshot {
         present: &st.present,
         windows: &st.windows,
         ledger: &st.ledger,
+        asked: &st.asked,
+        stored: &st.stored,
         listening: &st.listening,
         muted: &st.muted,
         procs: &wsmute::Proc,
@@ -420,6 +428,145 @@ fn guard_fallbacks(d: &Shared, st: &mut State) {
     }
 }
 
+/// Clears the mute WirePlumber stored for an app: WirePlumber keeps its
+/// state in memory, so editing the file would not stick. Plays a silent
+/// stream under the app's name (or records one, for an input), unmutes it
+/// once WirePlumber has muted it, waits for that to be saved, and stops.
+/// Also unmutes the app's streams playing now.
+fn unmute_stored(d: &Shared, app: &str) -> Reply {
+    let mut st = d.lock();
+    let q = app.trim().to_lowercase();
+    let found = st
+        .stored
+        .iter()
+        .filter(|s| s.mute)
+        .find(|s| s.value.to_lowercase() == q)
+        .or_else(|| {
+            st.stored
+                .iter()
+                .filter(|s| s.mute)
+                .find(|s| s.value.to_lowercase().contains(&q))
+        })
+        .cloned();
+    let Some(entry) = found else {
+        let names: Vec<&str> = st
+            .stored
+            .iter()
+            .filter(|s| s.mute)
+            .map(|s| s.value.as_str())
+            .collect();
+        return Reply::err(if names.is_empty() {
+            "WirePlumber starts no app muted".to_string()
+        } else {
+            format!("no app that starts muted matches `{app}` (there is {})", names.join(", "))
+        });
+    };
+    let live: Vec<u32> = st
+        .graph
+        .nodes
+        .values()
+        .filter(|n| n.is(Class::Playback) || n.is(Class::Capture))
+        .filter(|n| n.app_name() == entry.value && st.graph.level(n).is_some_and(|l| l.mute))
+        .map(|n| n.id)
+        .collect();
+    for id in live {
+        exec(d, Cmd::Mute(id, false), &format!("unmuting {}", entry.value));
+    }
+    st.ledger.apps.remove(&entry.value);
+    st.asked.remove(&entry.value);
+    save_state(&st);
+    if d.dry {
+        return Reply::said(format!("dry run: would clear {}'s stored mute", entry.value));
+    }
+    if !st.clearing.insert(entry.value.clone()) {
+        return Reply::said(format!("already clearing {}", entry.value));
+    }
+    drop(st);
+    let dd = d.clone();
+    let name = entry.value.clone();
+    std::thread::spawn(move || {
+        let ok = clear_stored(&dd, &entry);
+        let mut st = dd.lock();
+        st.clearing.remove(&entry.value);
+        let why = match ok {
+            Ok(()) => "you cleared its stored mute".to_string(),
+            Err(e) => format!("could not clear its stored mute: {e}"),
+        };
+        log(&mut st, "mute", &entry.value, &why);
+        refresh(&mut st);
+    });
+    Reply::said(format!("{name} will start unmuted"))
+}
+
+/// The silent stream that clears one stored mute. See [`unmute_stored`].
+fn clear_stored(d: &Shared, entry: &points_core::wpstate::Stored) -> Result<(), String> {
+    let tag = format!("points-clear-{}", std::process::id());
+    let quote = |v: &str| format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""));
+    let props = format!(
+        "{{ {}={} node.name={} media.name=\"Points clearing a stored mute\" }}",
+        entry.key,
+        quote(&entry.value),
+        quote(&tag)
+    );
+    let mut cmd = std::process::Command::new("pw-cat");
+    cmd.arg(if entry.input { "--record" } else { "--playback" })
+        .args(["--raw", "--format", "s16", "--rate", "48000", "--channels", "2"])
+        .args(["-P", &props, "-"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if entry.input {
+        cmd.stdin(std::process::Stdio::null());
+    } else {
+        let zero = std::fs::File::open("/dev/zero").map_err(|e| e.to_string())?;
+        cmd.stdin(zero);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("cannot run pw-cat: {e}"))?;
+    let end = Instant::now() + Duration::from_secs(6);
+    let mut sent = false;
+    let mut first: Option<Instant> = None;
+    let result = loop {
+        if Instant::now() > end {
+            break Err("WirePlumber did not answer in time".to_string());
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            break Err(format!("pw-cat ended ({status})"));
+        }
+        let state = {
+            let st = d.lock();
+            st.graph
+                .nodes
+                .values()
+                .find(|n| n.name == tag)
+                .map(|n| (n.id, st.graph.level(n).is_some_and(|l| l.mute)))
+        };
+        if state.is_some() && first.is_none() {
+            first = Some(Instant::now());
+        }
+        match state {
+            Some((id, true)) if !sent => {
+                exec(d, Cmd::Mute(id, false), "clearing a stored mute");
+                sent = true;
+            }
+            // Unmuted and seen: WirePlumber saves its state a moment
+            // after a change.
+            Some((_, false)) if sent => {
+                std::thread::sleep(Duration::from_millis(2500));
+                break Ok(());
+            }
+            // Still unmuted well after it came up: WirePlumber had
+            // nothing to restore.
+            Some((_, false)) if first.is_some_and(|t| t.elapsed() > Duration::from_millis(1500)) => {
+                break Ok(());
+            }
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
 /// Reads WirePlumber's state files now and whenever they change, and
 /// reacts when what Points uses of them changed.
 fn wireplumber_thread(d: Shared) {
@@ -427,9 +574,12 @@ fn wireplumber_thread(d: Shared) {
     let read = |d: &Shared| {
         let nodes = std::fs::read_to_string(dir.join("default-nodes")).unwrap_or_default();
         let stack = points_core::wpstate::fallback_stack(&nodes, "audio.sink");
+        let props = std::fs::read_to_string(dir.join("stream-properties")).unwrap_or_default();
+        let stored = points_core::wpstate::stream_properties(&props);
         let mut st = d.lock();
-        if st.wp_stack != stack {
+        if st.wp_stack != stack || st.stored != stored {
             st.wp_stack = stack;
+            st.stored = stored;
             react(d, &mut st);
         }
     };
@@ -588,6 +738,9 @@ struct Saved {
     /// Apps sent to a device: app name to `node.name`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     app_outputs: BTreeMap<String, String>,
+    /// Apps muted through Points at your word.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    asked_mutes: BTreeSet<String>,
 }
 
 fn save_state(st: &State) {
@@ -599,6 +752,7 @@ fn save_state(st: &State) {
         muted_workspaces: Some(st.muted.iter().cloned().collect()),
         muted_apps: st.ledger.apps.clone(),
         app_outputs: st.picks.clone(),
+        asked_mutes: st.asked.clone(),
     };
     let tmp = path.with_extension("tmp");
     if let Ok(text) = serde_json::to_string_pretty(&saved)
@@ -847,6 +1001,18 @@ fn mute(d: &Shared, target: Target, on: Option<bool>, show: bool) -> Reply {
     };
     let on = on.unwrap_or(!muted);
     exec(d, Cmd::Mute(id, on), &format!("muting {name}"));
+    // An app's mute WirePlumber keeps for its next stream: in the ledger,
+    // so the drawer can say it was you.
+    if ep.is_none() {
+        let changed = if on {
+            st.asked.insert(name.clone())
+        } else {
+            st.asked.remove(&name)
+        };
+        if changed {
+            save_state(&st);
+        }
+    }
     if ep.is_some() {
         log(
             &mut st,
@@ -1090,6 +1256,7 @@ fn handle(d: Shared, stream: Stream) {
             Request::Cycle { input } => cycle(&d, input),
             Request::Move { app, to } => move_stream(&d, &app, to.as_deref()),
             Request::Listen { app, on } => listen(&d, app.as_deref(), on),
+            Request::Unmute { app } => unmute_stored(&d, &app),
             Request::MuteWorkspace { workspace } => mute_workspace(&d, workspace),
         };
         if !send_line(
@@ -1260,6 +1427,9 @@ pub fn run() -> Result<i32> {
             picks: saved.app_outputs,
             seen: BTreeSet::new(),
             said: points_core::rules::Said::new(),
+            asked: saved.asked_mutes,
+            stored: vec![],
+            clearing: BTreeSet::new(),
             wp_stack: vec![],
             guarded: None,
             log: journal::read(&paths::route_log(), journal::KEEP).into(),
