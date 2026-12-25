@@ -89,6 +89,9 @@ pub struct Node {
     pub pid: Option<u32>,
     pub client: Option<u32>,
     pub role: String,
+    /// The device a stream asked for itself (`target.object`, or the older
+    /// `node.target`): `PULSE_SINK` and `PIPEWIRE_NODE` set it.
+    pub wants: String,
     pub state: String,
     /// The node's own volume (`Props`). A card's device keeps its real one
     /// in the route: see [`Graph::level`].
@@ -133,6 +136,9 @@ pub struct Route {
     pub device: u32,
     pub output: bool,
     pub level: Level,
+    /// Whether the port has something on the other end: `Some(false)` for
+    /// an HDMI port whose monitor is asleep or unplugged (no ELD).
+    pub available: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -267,6 +273,11 @@ impl Graph {
             pid: pid_of(props),
             client: u32_of(props, "client.id"),
             role: str_of(props, "media.role"),
+            wants: ["target.object", "node.target"]
+                .iter()
+                .map(|k| str_of(props, k))
+                .find(|s| !s.is_empty())
+                .unwrap_or_default(),
             state: str_of(info, "state"),
             // A batch without params keeps the level it had.
             level: level.or_else(|| self.nodes.get(&id).and_then(|n| n.level.clone())),
@@ -293,6 +304,11 @@ impl Graph {
                             device: u32_of(r, "device")?,
                             output: r.get("direction").and_then(Value::as_str) == Some("Output"),
                             level: Level::parse(r.get("props")?)?,
+                            available: match r.get("available").and_then(Value::as_str) {
+                                Some("yes") => Some(true),
+                                Some("no") => Some(false),
+                                _ => None,
+                            },
                         })
                     })
                     .collect()
@@ -383,6 +399,19 @@ impl Graph {
             }
         }
         n.level.clone()
+    }
+
+    /// Whether a card's device has something plugged into its active port:
+    /// `None` when its route does not say.
+    pub fn available(&self, n: &Node) -> Option<bool> {
+        let (dev, pd) = (n.device_id?, n.profile_device?);
+        let output = n.is(Class::Sink);
+        self.devices
+            .get(&dev)?
+            .routes
+            .iter()
+            .find(|r| r.device == pd && r.output == output)?
+            .available
     }
 
     pub fn by_name(&self, class: Class, name: &str) -> Option<&Node> {

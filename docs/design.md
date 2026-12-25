@@ -194,8 +194,18 @@ Board events (`event`): `snapshot`, `show`, `toggle`, `hide`, `osd`
 
 `text` is the device's glyph, short name and volume ("Desk 50%"), or
 "Desk" when `[bar] show_volume = false`, or "Desk muted". `class` and `alt` are
-the level: `quiet`, `muted`, `amber`
-(the default is silent, a device known off, or nothing) or `offline`.
+the level: `quiet`, `muted`, `amber` or `offline`.
+
+Amber means something plays where nobody hears it: the default output is
+silent, a device known off, a port with nothing on the other end (an HDMI
+monitor asleep or unplugged: the card's active route says `available:
+no`), or nothing; or any running, unmuted app plays to such a device or to
+nothing at all (`Snapshot::nowhere`, "Film plays to Monitor, which is
+asleep"). Apps a muted workspace holds, and streams that asked for the silent
+sink themselves (`target.object` in their own properties, as an agent's
+`PULSE_SINK=agents_mute` sets), play to nowhere on purpose and do not
+count. The tooltip and the drawer's notice say why, and the app's row
+is marked.
 `tooltip` names the output and input in full, what is playing, the muted
 workspaces and the last route change. `percentage` is the volume.
 

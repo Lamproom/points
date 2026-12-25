@@ -58,6 +58,10 @@ pub struct Endpoint {
     /// Whether the thing on the other end is on: `None` while unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub present: Option<bool>,
+    /// Its port has nothing on the other end: an HDMI monitor asleep or
+    /// unplugged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asleep: bool,
     /// speaker, headphones, headset, monitor, bluetooth, silent or mic.
     pub icon: String,
 }
@@ -92,6 +96,16 @@ pub struct App {
     /// The short name of where it plays (or records from).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// It plays where nobody hears it (see [`Snapshot::nowhere`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lost: bool,
+    /// The PipeWire id of where it plays (or records from).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<u32>,
+    /// It asked for that device itself (an agent's `PULSE_SINK`), so
+    /// playing there is on purpose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
     pub running: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub role: String,
@@ -129,6 +143,11 @@ pub struct Snapshot {
     pub config_error: Option<String>,
     /// The PipeWire graph is being read.
     pub live: bool,
+    /// Apps playing where nobody hears them, in a few words each ("Bulwark
+    /// plays to Agents"): a silent sink, a device that is off, a monitor
+    /// asleep, or nothing. Held apps are left out: that is on purpose.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nowhere: Vec<String>,
 }
 
 impl Snapshot {
@@ -145,10 +164,19 @@ impl Snapshot {
         if self.level != Level::Amber {
             return None;
         }
-        Some(match self.output() {
-            None => "No output device".into(),
-            Some(o) if o.silent => format!("{} plays to nowhere", o.label),
-            Some(o) => format!("{} is off", o.label),
+        let out = match self.output() {
+            None => Some("No output device".to_string()),
+            Some(o) if o.silent => Some(format!("{} plays to nowhere", o.label)),
+            Some(o) if o.present == Some(false) => Some(format!("{} is off", o.label)),
+            Some(o) if o.asleep => Some(format!("{} is asleep or unplugged", o.label)),
+            Some(_) => None,
+        };
+        out.or_else(|| {
+            let first = self.nowhere.first()?;
+            Some(match self.nowhere.len() {
+                1 => first.clone(),
+                n => format!("{first}, and {} more", n - 1),
+            })
         })
     }
 }
@@ -221,6 +249,7 @@ fn endpoint(w: &World, n: &Node, class: Class) -> Endpoint {
         present: key
             .as_deref()
             .and_then(|k| w.present.get(k).copied().flatten()),
+        asleep: w.graph.available(n) == Some(false),
         icon: icon_for(w.cfg, key.as_deref(), n),
         key,
     }
@@ -260,7 +289,8 @@ pub fn build(w: World) -> Snapshot {
             let capture = n.is(Class::Capture);
             let level = w.graph.level(n);
             let pid = w.graph.stream_pid(n);
-            let target = w.graph.target(n).map(|t| {
+            let to = w.graph.target(n);
+            let target = to.map(|t| {
                 let key = w.cfg.device_for(&t.name, !capture);
                 route::short(w.cfg, key, Some(t))
             });
@@ -275,6 +305,10 @@ pub fn build(w: World) -> Snapshot {
                 listening: w.listening.contains(&n.id),
                 capture,
                 target,
+                target_id: to.map(|t| t.id),
+                asked: to.is_some_and(|t| {
+                    !n.wants.is_empty() && (n.wants == t.name || n.wants == t.serial.to_string())
+                }),
                 running: n.state == "running",
                 role: n.role.clone(),
                 pinned: w.picks.get(n.app_name()).map(|name| {
@@ -296,13 +330,15 @@ pub fn build(w: World) -> Snapshot {
             .then(a.app.to_lowercase().cmp(&b.app.to_lowercase()))
             .then(a.id.cmp(&b.id))
     });
+    let nowhere = nowhere(&mut apps, &outputs);
     let out = outputs.iter().find(|e| e.default);
     let level = if !w.live {
         Level::Offline
     } else {
         match out {
             None => Level::Amber,
-            Some(o) if o.silent || o.present == Some(false) => Level::Amber,
+            Some(o) if o.silent || o.present == Some(false) || o.asleep => Level::Amber,
+            _ if !nowhere.is_empty() => Level::Amber,
             Some(o) if o.muted => Level::Muted,
             Some(_) => Level::Quiet,
         }
@@ -317,13 +353,114 @@ pub fn build(w: World) -> Snapshot {
         log: w.log.to_vec(),
         config_error: w.config_error,
         live: w.live,
+        nowhere,
     }
+}
+
+/// The apps playing where nobody hears them. Only running streams count,
+/// and held ones (a muted workspace's) are left out.
+fn nowhere(apps: &mut [App], outputs: &[Endpoint]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for a in apps.iter_mut() {
+        if a.capture || !a.running || a.held || a.muted {
+            continue;
+        }
+        let dev = a
+            .target_id
+            .and_then(|id| outputs.iter().find(|e| e.id == id));
+        let why = match dev {
+            None => format!("{} plays to nothing", a.app),
+            Some(e) if e.silent && a.asked => continue,
+            Some(e) if e.silent => format!("{} plays to {}", a.app, e.label),
+            Some(e) if e.present == Some(false) => {
+                format!("{} plays to {}, which is off", a.app, e.label)
+            }
+            Some(e) if e.asleep => format!("{} plays to {}, which is asleep", a.app, e.label),
+            Some(_) => continue,
+        };
+        a.lost = true;
+        if !out.contains(&why) {
+            out.push(why);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::route::Heard;
+
+    #[test]
+    fn apps_playing_into_nowhere() {
+        let ep = |id: u32, label: &str| Endpoint {
+            id,
+            label: label.into(),
+            ..Default::default()
+        };
+        let outputs = vec![
+            Endpoint {
+                default: true,
+                ..ep(1, "Desk")
+            },
+            Endpoint {
+                silent: true,
+                ..ep(2, "Agents")
+            },
+            Endpoint {
+                asleep: true,
+                ..ep(3, "Monitor")
+            },
+            Endpoint {
+                present: Some(false),
+                ..ep(4, "Arctis")
+            },
+        ];
+        let app = |id: u32, name: &str, to: Option<u32>| App {
+            id,
+            app: name.into(),
+            target_id: to,
+            running: true,
+            ..Default::default()
+        };
+        let mut apps = vec![
+            app(10, "mpv", Some(1)),
+            app(11, "Game", Some(2)),
+            app(12, "Film", Some(3)),
+            app(13, "Call", Some(4)),
+            app(14, "Lost", None),
+            App {
+                held: true,
+                ..app(15, "Bulwark", Some(2))
+            },
+            App {
+                running: false,
+                ..app(16, "Paused", Some(2))
+            },
+            App {
+                asked: true,
+                ..app(17, "headless test", Some(2))
+            },
+        ];
+        let n = nowhere(&mut apps, &outputs);
+        assert!(!apps[0].lost && apps[1].lost && !apps[5].lost);
+        assert_eq!(
+            n,
+            [
+                "Game plays to Agents",
+                "Film plays to Monitor, which is asleep",
+                "Call plays to Arctis, which is off",
+                "Lost plays to nothing"
+            ]
+        );
+        let s = Snapshot {
+            outputs,
+            level: Level::Amber,
+            nowhere: n,
+            ..Default::default()
+        };
+        assert_eq!(s.amber_reason().unwrap(), "Game plays to Agents, and 3 more");
+    }
 
     struct NoProcs;
     impl Procs for NoProcs {

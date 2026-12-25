@@ -884,6 +884,7 @@ impl Board {
         }
         r.aside.set_label(&aside.join(" \u{b7} "));
         set_class(&r.root, "held", a.held);
+        set_class(&r.root, "off", a.lost);
         set_class(&r.root, "idle-stream", !a.running);
         if let Some(chip) = &r.listen {
             chip.set_visible(a.held || a.listening);
