@@ -190,10 +190,6 @@ app = "spotify*"              # app name, media role or workspace
 to = "desk"                   # sent there when it starts; `points rules test`
 ```
 
-## Coming next
-
-An AUR package, so Points installs without the Lamproom package repo.
-
 ## License
 
 MIT
