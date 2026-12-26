@@ -9,7 +9,7 @@
 
 use crate::osd::Osd;
 use bar_anchor::Anchor;
-use bar_anchor::drawer::{Close, Drawer, Opening, Options, ToggleAction};
+use bar_anchor::drawer::{Close, Drawer, Options, ToggleAction};
 use bar_anchor::keys::{self, Nav, NavKeys};
 use bar_anchor::link::Link;
 use bar_anchor::widgets::{self, Footer, Header, Notice, Status, Tabs, Tone, label};
@@ -113,18 +113,147 @@ fn set_class(w: &impl IsA<gtk::Widget>, class: &str, on: bool) {
     }
 }
 
-/// Sends a command, and reports its error back to the drawer.
-fn send_with(tx: &async_channel::Sender<Msg>, req: Request) {
-    let tx = tx.clone();
-    std::thread::spawn(move || {
-        let error = match points_core::protocol::request(&req) {
-            Ok(r) => r.error,
-            Err(e) => Some(format!("{e:#}")),
-        };
-        if let Some(e) = error {
-            let _ = tx.send_blocking(Msg::Error(e));
+/// Sends daemon requests in FIFO order over one persistent Unix socket,
+/// reconnecting on EOF or broken pipe so press/release and slider drags never
+/// race.
+#[derive(Clone)]
+pub struct CmdSender {
+    tx: std::sync::mpsc::Sender<Request>,
+}
+
+impl CmdSender {
+    fn new(msg_tx: async_channel::Sender<Msg>) -> CmdSender {
+        let (tx, rx) = std::sync::mpsc::channel::<Request>();
+        std::thread::Builder::new()
+            .name("points-board-cmd".into())
+            .spawn(move || sender_loop(rx, msg_tx))
+            .expect("spawning points-board command thread");
+        CmdSender { tx }
+    }
+
+    pub fn send(&self, req: Request) {
+        let _ = self.tx.send(req);
+    }
+}
+
+fn is_idempotent(req: &Request) -> bool {
+    match req {
+        Request::Presence { .. }
+        | Request::Hide
+        | Request::Show { .. }
+        | Request::Volume {
+            change: Change::Set { .. },
+            ..
         }
-    });
+        | Request::Mute { on: Some(_), .. }
+        | Request::Pick { .. }
+        | Request::Move { .. }
+        | Request::Listen { .. }
+        | Request::Ping
+        | Request::Snapshot => true,
+        Request::Volume {
+            change: Change::Step { .. },
+            ..
+        }
+        | Request::Mute { on: None, .. }
+        | Request::Cycle { .. }
+        | Request::Toggle { .. }
+        | Request::MuteWorkspace { .. }
+        | Request::Unmute { .. }
+        | Request::Quit
+        | Request::Subscribe { .. } => false,
+    }
+}
+
+fn sender_loop(rx: std::sync::mpsc::Receiver<Request>, msg_tx: async_channel::Sender<Msg>) {
+    use std::io::{BufRead, BufReader, Write};
+    let mut conn: Option<BufReader<points_core::transport::Stream>> = None;
+    let mut reply_buf = String::new();
+    for req in rx {
+        let quiet = matches!(req, Request::Presence { .. });
+        let idempotent = is_idempotent(&req);
+        let Ok(mut line) = serde_json::to_string(&req) else {
+            continue;
+        };
+        line.push('\n');
+        let mut error = None;
+        for attempt in 0..2 {
+            let reused = conn.is_some();
+            if conn.is_none() {
+                match points_core::transport::connect().and_then(|s| {
+                    s.set_read_timeout(Some(Duration::from_secs(5)))?;
+                    s.set_write_timeout(Some(Duration::from_secs(5)))?;
+                    Ok(BufReader::new(s))
+                }) {
+                    Ok(r) => conn = Some(r),
+                    Err(e) => {
+                        error = Some(format!("{e:#}"));
+                        break;
+                    }
+                }
+            }
+            let reader = conn.as_mut().expect("connection opened above");
+            if let Err(e) = reader
+                .get_mut()
+                .write_all(line.as_bytes())
+                .and_then(|_| reader.get_mut().flush())
+            {
+                conn = None;
+                if reused
+                    && attempt == 0
+                    && (e.kind() == std::io::ErrorKind::BrokenPipe || idempotent)
+                {
+                    continue;
+                }
+                error = Some(e.to_string());
+                break;
+            }
+            reply_buf.clear();
+            match reader.read_line(&mut reply_buf) {
+                Ok(0) => {
+                    conn = None;
+                    if reused && attempt == 0 && idempotent {
+                        continue;
+                    }
+                    error = Some("the daemon closed the connection".into());
+                    break;
+                }
+                Ok(_) => {
+                    error = match serde_json::from_str::<points_core::protocol::Reply>(&reply_buf) {
+                        Ok(r) => r.error,
+                        Err(e) => {
+                            conn = None;
+                            Some(format!("bad reply from daemon: {e}"))
+                        }
+                    };
+                    break;
+                }
+                Err(e) => {
+                    conn = None;
+                    if reused
+                        && attempt == 0
+                        && idempotent
+                        && !matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        )
+                    {
+                        continue;
+                    }
+                    error = Some(match e.kind() {
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                            "the daemon did not answer".into()
+                        }
+                        _ => e.to_string(),
+                    });
+                    break;
+                }
+            }
+        }
+        if !quiet && let Some(e) = error {
+            let _ = msg_tx.send_blocking(Msg::Error(e));
+        }
+    }
 }
 
 fn percent(v: Option<f64>) -> String {
@@ -152,12 +281,26 @@ struct Row {
     updating: Rc<Cell<bool>>,
     muted: Cell<bool>,
     volume: Cell<Option<f64>>,
+    scale_max: Cell<f64>,
+    hold_skipped: Cell<bool>,
+    last_device: RefCell<Option<Endpoint>>,
+    last_app: RefCell<Option<App>>,
+}
+
+type DeviceKey = (u32, bool, String, String, String);
+
+struct DeviceRow {
+    id: u32,
+    input: bool,
+    button: gtk::Button,
+    status: gtk::Label,
+    last: RefCell<Option<Endpoint>>,
 }
 
 pub struct Board {
     drawer: Rc<Drawer>,
     pub osd: Rc<Osd>,
-    tx: async_channel::Sender<Msg>,
+    cmd: CmdSender,
     snap: RefCell<Option<Snapshot>>,
     cfg: RefCell<Config>,
     online: Cell<bool>,
@@ -180,9 +323,9 @@ pub struct Board {
     /// What the mixer rows were built from, so a snapshot that only moves
     /// volumes updates them in place (and a drag survives it).
     rows_sig: RefCell<String>,
-    devices_sig: RefCell<String>,
+    devices_sig: RefCell<Vec<DeviceKey>>,
+    device_rows: RefCell<Vec<DeviceRow>>,
     log_sig: RefCell<String>,
-    device_ids: RefCell<Vec<(u32, bool)>>,
     selected: Cell<usize>,
     /// Debounced slider changes, by node id.
     slides: RefCell<HashMap<u32, glib::SourceId>>,
@@ -260,10 +403,11 @@ impl Board {
         );
         bar_anchor::look::set_font(cfg.theme.font.as_deref());
         let osd = Osd::new(app, &cfg, layer);
+        let cmd = CmdSender::new(tx);
         let b = Rc::new(Board {
             drawer,
             osd,
-            tx,
+            cmd,
             snap: RefCell::new(None),
             cfg: RefCell::new(cfg),
             online: Cell::new(false),
@@ -281,9 +425,9 @@ impl Board {
             footer,
             rows: RefCell::new(vec![]),
             rows_sig: RefCell::new(String::new()),
-            devices_sig: RefCell::new(String::new()),
+            devices_sig: RefCell::new(vec![]),
+            device_rows: RefCell::new(vec![]),
             log_sig: RefCell::new(String::new()),
-            device_ids: RefCell::new(vec![]),
             selected: Cell::new(0),
             slides: RefCell::new(HashMap::new()),
         });
@@ -313,6 +457,10 @@ impl Board {
 
     pub fn drawer(&self) -> &Rc<Drawer> {
         &self.drawer
+    }
+
+    pub fn cmd_sender(&self) -> CmdSender {
+        self.cmd.clone()
     }
 
     pub fn handle(self: &Rc<Self>, msg: Msg) {
@@ -379,21 +527,18 @@ impl Board {
     }
 
     pub fn show(self: &Rc<Self>, anchor: Option<Anchor>, view: Option<View>) {
-        if let Some(v) = view {
-            self.set_view(v);
+        if let Some(v) = view.or_else(|| (!self.drawer.is_open()).then_some(View::Mixer)) {
+            self.apply_view(v);
         }
         let w = Rc::downgrade(self);
-        let opening = self.drawer.open(anchor, move |_| {
+        self.drawer.open(anchor, move |_| {
             if let Some(b) = w.upgrade() {
                 b.render();
             }
         });
-        if opening == Opening::Fresh && view.is_none() {
-            self.set_view(View::Mixer);
-        }
     }
 
-    fn set_view(self: &Rc<Self>, v: View) {
+    fn apply_view(&self, v: View) {
         self.view.set(v);
         self.tabs.select(v);
         self.pages.set_visible_child_name(v.label());
@@ -415,6 +560,10 @@ impl Board {
             ],
             View::Log => &[("o", "next output"), ("Esc", "close")],
         });
+    }
+
+    fn set_view(self: &Rc<Self>, v: View) {
+        self.apply_view(v);
         self.render();
     }
 
@@ -424,7 +573,7 @@ impl Board {
     }
 
     fn send(&self, req: Request) {
-        send_with(&self.tx, req);
+        self.cmd.send(req);
     }
 
     fn key(self: &Rc<Self>, press: keys::Press) -> glib::Propagation {
@@ -477,7 +626,7 @@ impl Board {
     fn move_by(&self, by: i32) {
         let n = match self.view.get() {
             View::Mixer => self.rows.borrow().len(),
-            View::Devices => self.device_ids.borrow().len(),
+            View::Devices => self.device_rows.borrow().len(),
             View::Log => 0,
         };
         if n == 0 {
@@ -497,14 +646,12 @@ impl Board {
                 self.view.get() == View::Mixer && i == sel,
             );
         }
-        let mut i = 0;
-        let mut child = self.devices.first_child();
-        while let Some(c) = child {
-            if c.has_css_class("device") {
-                set_class(&c, "selected", self.view.get() == View::Devices && i == sel);
-                i += 1;
-            }
-            child = c.next_sibling();
+        for (i, r) in self.device_rows.borrow().iter().enumerate() {
+            set_class(
+                &r.button,
+                "selected",
+                self.view.get() == View::Devices && i == sel,
+            );
         }
     }
 
@@ -533,10 +680,10 @@ impl Board {
     }
 
     fn pick_selected(&self) {
-        if let Some((id, input)) = self.device_ids.borrow().get(self.selected.get()).copied() {
+        if let Some(r) = self.device_rows.borrow().get(self.selected.get()) {
             self.send(Request::Pick {
-                input,
-                name: id.to_string(),
+                input: r.input,
+                name: r.id.to_string(),
             });
         }
     }
@@ -677,11 +824,11 @@ impl Board {
                     m.app
                 ),
             );
-            let (tx, app) = (self.tx.clone(), m.app.clone());
+            let (cmd, app) = (self.cmd.clone(), m.app.clone());
             btn.connect_clicked(move |b| {
                 b.set_sensitive(false);
                 b.set_label("clearing");
-                send_with(&tx, Request::Unmute { app: app.clone() });
+                cmd.send(Request::Unmute { app: app.clone() });
             });
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             row.add_css_class("card");
@@ -748,20 +895,21 @@ impl Board {
             updating: Rc::new(Cell::new(false)),
             muted: Cell::new(false),
             volume: Cell::new(None),
+            scale_max: Cell::new(100.0),
+            hold_skipped: Cell::new(false),
+            last_device: RefCell::new(None),
+            last_app: RefCell::new(None),
         });
         {
-            let tx = self.tx.clone();
+            let cmd = self.cmd.clone();
             let r = Rc::downgrade(&row);
             row.mute.connect_clicked(move |_| {
                 if let Some(r) = r.upgrade() {
-                    send_with(
-                        &tx,
-                        Request::Mute {
-                            target: Target::Node { id: r.id },
-                            on: Some(!r.muted.get()),
-                            osd: false,
-                        },
-                    );
+                    cmd.send(Request::Mute {
+                        target: Target::Node { id: r.id },
+                        on: Some(!r.muted.get()),
+                        osd: false,
+                    });
                 }
             });
         }
@@ -813,16 +961,13 @@ impl Board {
                 let btn = gtk::Button::with_label(text);
                 btn.add_css_class("menu-item");
                 set_class(&btn, "active", on);
-                let (tx, pop) = (b.tx.clone(), pop.clone());
+                let (cmd, pop) = (b.cmd.clone(), pop.clone());
                 btn.connect_clicked(move |_| {
                     pop.popdown();
-                    send_with(
-                        &tx,
-                        Request::Move {
-                            app: id.to_string(),
-                            to: to.clone(),
-                        },
-                    );
+                    cmd.send(Request::Move {
+                        app: id.to_string(),
+                        to: to.clone(),
+                    });
                 });
                 btn
             };
@@ -858,15 +1003,12 @@ impl Board {
         describe(&chip, "Hold to hear this app on the real output");
         let press = gtk::GestureClick::new();
         press.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let tx = self.tx.clone();
+        let cmd = self.cmd.clone();
         let set = move |on: bool| {
-            send_with(
-                &tx,
-                Request::Listen {
-                    app: Some(id.to_string()),
-                    on,
-                },
-            )
+            cmd.send(Request::Listen {
+                app: Some(id.to_string()),
+                on,
+            });
         };
         let on = set.clone();
         press.connect_pressed(move |_, _, _, _| on(true));
@@ -882,131 +1024,279 @@ impl Board {
         if let Some(t) = self.slides.borrow_mut().remove(&id) {
             t.remove();
         }
-        let tx = self.tx.clone();
+        let cmd = self.cmd.clone();
         let w = Rc::downgrade(self);
         let t = glib::timeout_add_local_once(Duration::from_millis(60), move || {
             if let Some(b) = w.upgrade() {
                 b.slides.borrow_mut().remove(&id);
             }
-            send_with(
-                &tx,
-                Request::Volume {
-                    target: Target::Node { id },
-                    change: Change::Set {
-                        percent: v.round().clamp(0.0, 150.0) as u32,
-                    },
-                    osd: false,
+            cmd.send(Request::Volume {
+                target: Target::Node { id },
+                change: Change::Set {
+                    percent: v.round().clamp(0.0, 150.0) as u32,
                 },
-            );
+                osd: false,
+            });
         });
         self.slides.borrow_mut().insert(id, t);
     }
 
-    fn set_level(&self, r: &Row, volume: Option<f64>, muted: bool) {
+    fn set_level(&self, r: &Row, volume: Option<f64>, muted: bool, prev_muted: Option<bool>) {
         r.muted.set(muted);
         r.volume.set(volume);
-        r.mute.set_label(if muted { "unmute" } else { "mute" });
-        set_class(&r.mute, "active", muted);
-        set_class(&r.root, "muted", muted);
+        if prev_muted != Some(muted) {
+            r.mute.set_label(if muted { "unmute" } else { "mute" });
+            set_class(&r.mute, "active", muted);
+            set_class(&r.root, "muted", muted);
+        }
         if r.slid.get().is_some_and(|t| t.elapsed() < SLIDE_HOLD) {
+            r.hold_skipped.set(true);
             return;
         }
+        r.slid.set(None);
+        r.hold_skipped.set(false);
         let pct = volume.map(|v| v * 100.0).unwrap_or(0.0);
+        let max = pct.max(100.0);
         r.updating.set(true);
-        r.scale.set_range(0.0, pct.max(100.0));
+        if (r.scale_max.get() - max).abs() > f64::EPSILON {
+            r.scale.set_range(0.0, max);
+            r.scale_max.set(max);
+        }
         r.scale.set_value(pct);
         r.updating.set(false);
-        r.scale.set_sensitive(volume.is_some());
+        let sensitive = volume.is_some();
+        if r.scale.is_sensitive() != sensitive {
+            r.scale.set_sensitive(sensitive);
+        }
         r.value.set_label(&percent(volume));
     }
 
     fn update_device_row(&self, r: &Row, e: &Endpoint) {
-        r.icon.set_label(glyph(&e.icon, e.muted));
-        r.name.set_label(&e.label);
-        let mut aside = e.description.clone();
-        if e.present == Some(false) {
-            aside = format!("{} is off", e.label);
+        let had_slide = r.slid.get().is_some();
+        let holding = r.slid.get().is_some_and(|t| t.elapsed() < SLIDE_HOLD);
+        let hold_expired = had_slide && !holding;
+        let prev = r.last_device.borrow();
+        if prev.as_ref() == Some(e) && (holding || (!r.hold_skipped.get() && !hold_expired)) {
+            return;
         }
-        r.aside
-            .set_label(if aside == e.label { "" } else { &aside });
-        set_class(&r.root, "off", e.present == Some(false) || e.silent);
-        self.set_level(r, e.volume, e.muted);
+        let prev_muted = prev.as_ref().map(|p| p.muted);
+        let visual_changed = prev.as_ref().is_none_or(|p| {
+            p.icon != e.icon
+                || p.muted != e.muted
+                || p.label != e.label
+                || p.description != e.description
+                || p.present != e.present
+                || p.silent != e.silent
+        });
+        let level_changed = r.hold_skipped.get()
+            || hold_expired
+            || prev
+                .as_ref()
+                .is_none_or(|p| p.volume != e.volume || p.muted != e.muted);
+        drop(prev);
+        if visual_changed {
+            r.icon.set_label(glyph(&e.icon, e.muted));
+            r.name.set_label(&e.label);
+            let mut aside = e.description.clone();
+            if e.present == Some(false) {
+                aside = format!("{} is off", e.label);
+            }
+            r.aside
+                .set_label(if aside == e.label { "" } else { &aside });
+            set_class(&r.root, "off", e.present == Some(false) || e.silent);
+        }
+        if level_changed {
+            self.set_level(r, e.volume, e.muted, prev_muted);
+        }
+        *r.last_device.borrow_mut() = Some(e.clone());
     }
 
     fn update_app_row(&self, r: &Row, a: &App) {
-        r.icon
-            .set_label(if a.capture { "\u{f036c}" } else { "\u{f0388}" });
-        let mut aside = vec![];
-        if let Some(ws) = &a.workspace {
-            aside.push(format!("ws {ws}"));
+        let had_slide = r.slid.get().is_some();
+        let holding = r.slid.get().is_some_and(|t| t.elapsed() < SLIDE_HOLD);
+        let hold_expired = had_slide && !holding;
+        let prev = r.last_app.borrow();
+        if prev.as_ref() == Some(a) && (holding || (!r.hold_skipped.get() && !hold_expired)) {
+            return;
         }
-        if a.ducked {
-            aside.push("ducked".to_string());
-        }
-        let target = a.target.as_deref().unwrap_or("nothing");
-        match &r.device {
-            Some(chip) => {
-                let arrow = if a.capture { "\u{2190}" } else { "\u{2192}" };
-                chip.set_label(&format!("{arrow} {target}"));
-                set_class(chip, "active", a.pinned.is_some());
-                describe(
-                    chip,
-                    &match &a.pinned {
-                        Some(p) => format!("{} goes to {p}: click to send it elsewhere", a.app),
-                        None => {
-                            format!("{} follows the default: click to send it elsewhere", a.app)
-                        }
-                    },
-                );
+        let prev_muted = prev.as_ref().map(|p| p.muted);
+        let visual_changed = prev.as_ref().is_none_or(|p| {
+            p.capture != a.capture
+                || p.workspace != a.workspace
+                || p.ducked != a.ducked
+                || p.target != a.target
+                || p.pinned != a.pinned
+                || p.app != a.app
+                || p.held != a.held
+                || p.lost != a.lost
+                || p.running != a.running
+                || p.listening != a.listening
+        });
+        let level_changed = r.hold_skipped.get()
+            || hold_expired
+            || prev
+                .as_ref()
+                .is_none_or(|p| p.volume != a.volume || p.muted != a.muted);
+        drop(prev);
+        if visual_changed {
+            r.icon
+                .set_label(if a.capture { "\u{f036c}" } else { "\u{f0388}" });
+            let mut aside = vec![];
+            if let Some(ws) = &a.workspace {
+                aside.push(format!("ws {ws}"));
             }
-            None => aside.push(format!(
-                "{} {target}",
-                if a.capture { "from" } else { "\u{2192}" }
-            )),
+            if a.ducked {
+                aside.push("ducked".to_string());
+            }
+            let target = a.target.as_deref().unwrap_or("nothing");
+            match &r.device {
+                Some(chip) => {
+                    let arrow = if a.capture { "\u{2190}" } else { "\u{2192}" };
+                    chip.set_label(&format!("{arrow} {target}"));
+                    set_class(chip, "active", a.pinned.is_some());
+                    describe(
+                        chip,
+                        &match &a.pinned {
+                            Some(p) => {
+                                format!("{} goes to {p}: click to send it elsewhere", a.app)
+                            }
+                            None => {
+                                format!("{} follows the default: click to send it elsewhere", a.app)
+                            }
+                        },
+                    );
+                }
+                None => aside.push(format!(
+                    "{} {target}",
+                    if a.capture { "from" } else { "\u{2192}" }
+                )),
+            }
+            r.aside.set_label(&aside.join(" \u{b7} "));
+            set_class(&r.root, "held", a.held);
+            set_class(&r.root, "off", a.lost);
+            set_class(&r.root, "idle-stream", !a.running);
+            if let Some(chip) = &r.listen {
+                chip.set_visible(a.held || a.listening);
+                chip.set_label(if a.listening { "listening" } else { "listen" });
+                set_class(chip, "active", a.listening);
+            }
+            describe(
+                &r.root,
+                &if a.held {
+                    format!(
+                        "{} is held: its windows are on a muted workspace ({})",
+                        a.app,
+                        a.target.as_deref().unwrap_or("muted")
+                    )
+                } else {
+                    a.app.clone()
+                },
+            );
         }
-        r.aside.set_label(&aside.join(" \u{b7} "));
-        set_class(&r.root, "held", a.held);
-        set_class(&r.root, "off", a.lost);
-        set_class(&r.root, "idle-stream", !a.running);
-        if let Some(chip) = &r.listen {
-            chip.set_visible(a.held || a.listening);
-            chip.set_label(if a.listening { "listening" } else { "listen" });
-            set_class(chip, "active", a.listening);
+        if level_changed {
+            self.set_level(r, a.volume, a.muted, prev_muted);
         }
-        describe(
-            &r.root,
-            &if a.held {
-                format!(
-                    "{} is held: its windows are on a muted workspace ({})",
-                    a.app,
-                    a.target.as_deref().unwrap_or("muted")
-                )
-            } else {
-                a.app.clone()
-            },
-        );
-        self.set_level(r, a.volume, a.muted);
+        *r.last_app.borrow_mut() = Some(a.clone());
     }
 
     fn render_devices(self: &Rc<Self>, s: &Snapshot) {
-        let sig = serde_json::to_string(&(&s.outputs, &s.inputs)).unwrap_or_default();
-        if *self.devices_sig.borrow() == sig {
-            return;
-        }
-        *self.devices_sig.borrow_mut() = sig;
-        widgets::clear(&self.devices);
-        let mut ids = vec![];
-        for (head, list, input) in [("OUTPUTS", &s.outputs, false), ("INPUTS", &s.inputs, true)] {
-            self.devices.append(&label(head, &["section"]));
-            for e in list.iter() {
-                ids.push((e.id, input));
-                self.devices.append(&self.device_button(e, input));
+        let same_shape = {
+            let sig = self.devices_sig.borrow();
+            let mut want = s
+                .outputs
+                .iter()
+                .map(|e| (e, false))
+                .chain(s.inputs.iter().map(|e| (e, true)));
+            sig.len() == s.outputs.len() + s.inputs.len()
+                && sig.iter().all(|(id, input, icon, label, desc)| {
+                    want.next().is_some_and(|(e, inp)| {
+                        *id == e.id
+                            && *input == inp
+                            && *icon == e.icon
+                            && *label == e.label
+                            && *desc == e.description
+                    })
+                })
+        };
+        if !same_shape {
+            let new_sig: Vec<DeviceKey> = s
+                .outputs
+                .iter()
+                .map(|e| (e, false))
+                .chain(s.inputs.iter().map(|e| (e, true)))
+                .map(|(e, input)| {
+                    (
+                        e.id,
+                        input,
+                        e.icon.clone(),
+                        e.label.clone(),
+                        e.description.clone(),
+                    )
+                })
+                .collect();
+            *self.devices_sig.borrow_mut() = new_sig;
+            widgets::clear(&self.devices);
+            let mut rows = Vec::with_capacity(s.outputs.len() + s.inputs.len());
+            for (head, list, input) in [("OUTPUTS", &s.outputs, false), ("INPUTS", &s.inputs, true)]
+            {
+                self.devices.append(&label(head, &["section"]));
+                for e in list.iter() {
+                    let row = self.device_row(e, input);
+                    self.devices.append(&row.button);
+                    rows.push(row);
+                }
             }
+            *self.device_rows.borrow_mut() = rows;
         }
-        *self.device_ids.borrow_mut() = ids;
+        let rows = self.device_rows.borrow();
+        for (row, e) in rows.iter().zip(s.outputs.iter().chain(&s.inputs)) {
+            self.update_device_button(row, e);
+        }
     }
 
-    fn device_button(&self, e: &Endpoint, input: bool) -> gtk::Button {
+    fn update_device_button(&self, row: &DeviceRow, e: &Endpoint) {
+        let prev = row.last.borrow();
+        if prev.as_ref() == Some(e) {
+            return;
+        }
+        let status_changed = prev.as_ref().is_none_or(|p| {
+            p.default != e.default
+                || p.silent != e.silent
+                || p.present != e.present
+                || p.muted != e.muted
+                || percent(p.volume) != percent(e.volume)
+        });
+        let active_changed = prev.as_ref().is_none_or(|p| p.default != e.default);
+        let off_changed = prev.as_ref().is_none_or(|p| {
+            (p.present == Some(false) || p.silent) != (e.present == Some(false) || e.silent)
+        });
+        drop(prev);
+        if status_changed {
+            let mut state = vec![];
+            if e.default {
+                state.push("in use".to_string());
+            }
+            if e.silent {
+                state.push("silent".into());
+            } else if e.present == Some(false) {
+                state.push("off".into());
+            }
+            if e.muted {
+                state.push("muted".into());
+            }
+            state.push(percent(e.volume));
+            row.status.set_label(&state.join(" \u{b7} "));
+        }
+        if active_changed {
+            set_class(&row.button, "active", e.default);
+        }
+        if off_changed {
+            set_class(&row.button, "off", e.present == Some(false) || e.silent);
+        }
+        *row.last.borrow_mut() = Some(e.clone());
+    }
+
+    fn device_row(&self, e: &Endpoint, input: bool) -> DeviceRow {
         let icon = label(glyph(&e.icon, false), &["row-icon"]);
         let name = label(&e.label, &["row-name"]);
         let desc = label(&e.description, &["dim", "row-aside"]);
@@ -1017,50 +1307,38 @@ impl Board {
         if e.description != e.label {
             words.append(&desc);
         }
-        let mut state = vec![];
-        if e.default {
-            state.push("in use".to_string());
-        }
-        if e.silent {
-            state.push("silent".into());
-        } else if e.present == Some(false) {
-            state.push("off".into());
-        }
-        if e.muted {
-            state.push("muted".into());
-        }
-        state.push(percent(e.volume));
-        let st = label(&state.join(" \u{b7} "), &["dim", "row-value"]);
+        let status = label("", &["dim", "row-value"]);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         row.append(&icon);
         row.append(&words);
-        row.append(&st);
-        let b = gtk::Button::new();
-        b.set_child(Some(&row));
-        b.add_css_class("device");
-        b.set_focus_on_click(false);
-        set_class(&b, "active", e.default);
-        set_class(&b, "off", e.present == Some(false) || e.silent);
+        row.append(&status);
+        let button = gtk::Button::new();
+        button.set_child(Some(&row));
+        button.add_css_class("device");
+        button.set_focus_on_click(false);
         describe(
-            &b,
+            &button,
             &format!(
                 "Use {} as the {}",
                 e.label,
                 if input { "input" } else { "output" }
             ),
         );
-        let tx = self.tx.clone();
+        let cmd = self.cmd.clone();
         let id = e.id;
-        b.connect_clicked(move |_| {
-            send_with(
-                &tx,
-                Request::Pick {
-                    input,
-                    name: id.to_string(),
-                },
-            )
+        button.connect_clicked(move |_| {
+            cmd.send(Request::Pick {
+                input,
+                name: id.to_string(),
+            });
         });
-        b
+        DeviceRow {
+            id,
+            input,
+            button,
+            status,
+            last: RefCell::new(None),
+        }
     }
 
     fn render_log(&self, s: &Snapshot) {
@@ -1091,5 +1369,65 @@ impl Board {
             row.append(&why);
             self.log.append(&row);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_idempotency_rules() {
+        assert!(is_idempotent(&Request::Presence { open: true }));
+        assert!(is_idempotent(&Request::Hide));
+        assert!(is_idempotent(&Request::Show {
+            anchor: None,
+            session: None,
+            view: None,
+        }));
+        assert!(is_idempotent(&Request::Volume {
+            target: Target::Output,
+            change: Change::Set { percent: 40 },
+            osd: false,
+        }));
+        assert!(is_idempotent(&Request::Mute {
+            target: Target::Output,
+            on: Some(true),
+            osd: false,
+        }));
+        assert!(is_idempotent(&Request::Pick {
+            input: false,
+            name: "desk".into(),
+        }));
+        assert!(is_idempotent(&Request::Move {
+            app: "mpv".into(),
+            to: Some("desk".into()),
+        }));
+        assert!(is_idempotent(&Request::Listen {
+            app: Some("mpv".into()),
+            on: true,
+        }));
+        assert!(is_idempotent(&Request::Ping));
+        assert!(is_idempotent(&Request::Snapshot));
+
+        assert!(!is_idempotent(&Request::Volume {
+            target: Target::Output,
+            change: Change::Step { by: 5 },
+            osd: false,
+        }));
+        assert!(!is_idempotent(&Request::Mute {
+            target: Target::Output,
+            on: None,
+            osd: false,
+        }));
+        assert!(!is_idempotent(&Request::Cycle { input: false }));
+        assert!(!is_idempotent(&Request::Toggle {
+            anchor: None,
+            session: None,
+            view: None,
+        }));
+        assert!(!is_idempotent(&Request::MuteWorkspace { workspace: None }));
+        assert!(!is_idempotent(&Request::Unmute { app: "mpv".into() }));
+        assert!(!is_idempotent(&Request::Quit));
     }
 }

@@ -128,6 +128,10 @@ impl Osd {
         *self.timer.borrow_mut() = Some(id);
     }
 
+    pub fn is_visible(&self) -> bool {
+        self.window.is_visible() || self.timer.borrow().is_some()
+    }
+
     pub fn shoot(&self, out: std::path::PathBuf, app: gtk::Application) {
         crate::drawer::capture(self.window.clone().upcast(), out, app);
     }

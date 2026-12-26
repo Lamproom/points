@@ -48,16 +48,68 @@ pub fn parse_clients(json: &str) -> Option<Windows> {
     Some(out)
 }
 
-/// The workspace keys of every window on each workspace a process has,
-/// for the drawer: the first window's id.
-pub fn workspace_of(windows: &Windows, pid: u32, procs: &dyn Procs) -> Option<String> {
-    let spots = owner(pid, windows, procs)?;
+/// Pre-resolved window ownership per stream PID for one pass.
+pub type Owners = BTreeMap<u32, Option<Vec<BTreeSet<String>>>>;
+
+/// The workspace label for pre-resolved owner windows: the first window's
+/// numeric id when positive, else its first key.
+pub fn workspace_from(spots: &[BTreeSet<String>]) -> Option<String> {
     let keys = spots.first()?;
-    // The numeric id reads best; a named workspace only has its name.
     keys.iter()
         .find(|k| k.parse::<i64>().is_ok_and(|n| n > 0))
         .or_else(|| keys.iter().next())
         .cloned()
+}
+
+/// The workspace keys of every window on each workspace a process has,
+/// for the drawer: the first window's id.
+pub fn workspace_of(windows: &Windows, pid: u32, procs: &dyn Procs) -> Option<String> {
+    workspace_from(owner(pid, windows, procs)?)
+}
+
+/// Resolves owning windows for each unique PID once, caching `/proc` reads
+/// across streams that share a process or ancestor.
+pub fn owners(pids: impl IntoIterator<Item = u32>, windows: &Windows, procs: &dyn Procs) -> Owners {
+    if windows.is_empty() {
+        return Owners::new();
+    }
+    let cache = ProcCache {
+        inner: procs,
+        exe: std::cell::RefCell::new(BTreeMap::new()),
+        parent: std::cell::RefCell::new(BTreeMap::new()),
+    };
+    let mut out = Owners::new();
+    for pid in pids {
+        out.entry(pid)
+            .or_insert_with(|| owner(pid, windows, &cache).cloned());
+    }
+    out
+}
+
+struct ProcCache<'a> {
+    inner: &'a dyn Procs,
+    exe: std::cell::RefCell<BTreeMap<u32, Option<String>>>,
+    parent: std::cell::RefCell<BTreeMap<u32, Option<u32>>>,
+}
+
+impl Procs for ProcCache<'_> {
+    fn exe(&self, pid: u32) -> Option<String> {
+        if let Some(v) = self.exe.borrow().get(&pid) {
+            return v.clone();
+        }
+        let v = self.inner.exe(pid);
+        self.exe.borrow_mut().insert(pid, v.clone());
+        v
+    }
+
+    fn parent(&self, pid: u32) -> Option<u32> {
+        if let Some(v) = self.parent.borrow().get(&pid) {
+            return *v;
+        }
+        let v = self.inner.parent(pid);
+        self.parent.borrow_mut().insert(pid, v);
+        v
+    }
 }
 
 /// What the process table says about a pid.
@@ -170,11 +222,28 @@ pub fn reconcile(
     ledger: &mut Ledger,
     procs: &dyn Procs,
 ) -> Vec<Act> {
+    let map = owners(streams.iter().filter_map(|s| s.pid), windows, procs);
+    reconcile_with(streams, &map, muted, hold, listening, ledger)
+}
+
+/// Like [`reconcile`], reusing a pre-resolved [`Owners`] map.
+pub fn reconcile_with(
+    streams: &[Stream],
+    owners: &Owners,
+    muted: &BTreeSet<String>,
+    hold: &Hold,
+    listening: &BTreeSet<u32>,
+    ledger: &mut Ledger,
+) -> Vec<Act> {
     let live: BTreeSet<u32> = streams.iter().map(|s| s.id).collect();
     ledger.ours.retain(|id| live.contains(id));
     let mut acts = vec![];
     for s in streams {
-        let Some(spots) = s.pid.and_then(|pid| owner(pid, windows, procs)) else {
+        let Some(spots) = s
+            .pid
+            .and_then(|pid| owners.get(&pid))
+            .and_then(Option::as_deref)
+        else {
             continue;
         };
         // A process with windows on several workspaces is held only when

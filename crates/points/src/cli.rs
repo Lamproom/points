@@ -167,8 +167,19 @@ pub fn run(args: &[String]) -> Result<i32> {
 }
 
 fn send(req: &Request) -> Result<points_core::protocol::Reply> {
-    ensure_daemon()?;
-    let r = points_core::protocol::request(req)?;
+    let r = match points_core::transport::connect() {
+        Ok(s) => points_core::protocol::request_on(s, req)?,
+        Err(_) => {
+            start_daemon()?;
+            points_core::protocol::request(req)?
+        }
+    };
+    let r = if r.stale && matches!(req, Request::Snapshot | Request::Show { .. }) && stop_daemon() {
+        start_daemon()?;
+        points_core::protocol::request(req)?
+    } else {
+        r
+    };
     match r.error {
         Some(e) => Err(anyhow!(e)),
         None => Ok(r),
@@ -193,7 +204,6 @@ fn target(args: &[String]) -> Target {
 }
 
 fn vol(args: &[String]) -> Result<i32> {
-    let (cfg, _) = Config::load();
     let w = words(args, &[]);
     let Some(arg) = w.first() else {
         let s = snapshot()?;
@@ -208,7 +218,11 @@ fn vol(args: &[String]) -> Result<i32> {
         }
         return Ok(0);
     };
-    let change = Change::parse(arg, cfg.volume.step)
+    let step = match arg.trim().trim_end_matches('%') {
+        "up" | "down" => Config::load().0.volume.step,
+        _ => 0,
+    };
+    let change = Change::parse(arg, step)
         .ok_or_else(|| anyhow!("`{arg}` is not up, down, +N, -N or a percent"))?;
     said(&Request::Volume {
         target: target(args),

@@ -10,8 +10,9 @@ how loud. It never shows a title or a cover, only apps and devices.
   first `points bar` or command that finds none). It holds the socket at
   `$XDG_RUNTIME_DIR/points/points.sock` and a lock beside it.
 - `points-board`: the GTK4 layer-shell drawer and the volume pop-up. The
-  daemon starts it at startup inside a Wayland session, and again when a
-  pop-up or a show has nobody to draw it (at most every 5 seconds).
+  daemon starts it on demand when a pop-up or a show has nobody to draw it
+  (at most every 5 seconds), and it exits after 10 minutes idle with both
+  the drawer and the pop-up hidden.
 - `points bar`: the waybar module. It subscribes and prints the daemon's
   lines; while the daemon is away it prints the offline line and starts one
   at most every 10 seconds.
@@ -281,7 +282,7 @@ Lamproom daemons.
 
 Requests (`cmd`): `ping`, `snapshot`, `subscribe` (`kind`: `bar` or
 `board`), `toggle` and `show` (`anchor`, `session`, `view`), `hide`,
-`volume` (`target`, `change`, `osd`), `mute` (`target`, `on`, `osd`),
+`presence` (`open`), `volume` (`target`, `change`, `osd`), `mute` (`target`, `on`, `osd`),
 `pick` (`input`, `name`), `cycle` (`input`), `move` (`app`, `to`),
 `listen` (`app`, `on`), `unmute` (`app`), `mute_workspace` (`workspace`),
 `quit`.

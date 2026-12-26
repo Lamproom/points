@@ -168,6 +168,11 @@ pub enum Request {
     },
     /// Stops the daemon, for `points restart`.
     Quit,
+    /// Tells the daemon whether the drawer is open, so snapshots are sent
+    /// only while someone can see them.
+    Presence {
+        open: bool,
+    },
 }
 
 /// The desktop session a click came from, for starting the drawer in it.
@@ -300,13 +305,17 @@ pub fn request_within(req: &Request, timeout: Duration) -> Result<Reply> {
     exchange(crate::transport::connect_to(&path, Some(timeout))?, req)
 }
 
-/// Sends one request and reads one reply, with the friendly error when the
-/// daemon is not running.
-pub fn request(req: &Request) -> Result<Reply> {
-    let s = crate::transport::connect()?;
+/// Sends one request and reads one reply on an already-connected stream.
+pub fn request_on(s: crate::transport::Stream, req: &Request) -> Result<Reply> {
     s.set_read_timeout(Some(Duration::from_secs(5)))?;
     s.set_write_timeout(Some(Duration::from_secs(5)))?;
     exchange(s, req)
+}
+
+/// Sends one request and reads one reply, with the friendly error when the
+/// daemon is not running.
+pub fn request(req: &Request) -> Result<Reply> {
+    request_on(crate::transport::connect()?, req)
 }
 
 fn exchange(mut s: crate::transport::Stream, req: &Request) -> Result<Reply> {

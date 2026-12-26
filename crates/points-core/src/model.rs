@@ -265,6 +265,9 @@ pub struct World<'a> {
     pub ducked: &'a BTreeSet<u32>,
     pub muted: &'a BTreeSet<String>,
     pub procs: &'a dyn Procs,
+    /// Pre-resolved stream PID to window workspaces, when already computed
+    /// for this pass.
+    pub owners: Option<&'a wsmute::Owners>,
     /// Apps sent to a device, by app name: the device's `node.name`.
     pub picks: &'a BTreeMap<String, String>,
     pub presence: &'a str,
@@ -276,28 +279,40 @@ pub struct World<'a> {
     pub upcoming: Option<&'a crate::preflight::Upcoming>,
 }
 
-fn endpoint(w: &World, n: &Node, class: Class) -> Endpoint {
+/// Builds one device's [`Endpoint`] directly from the graph without walking
+/// streams or `/proc`.
+pub fn endpoint_for(
+    cfg: &Config,
+    graph: &Graph,
+    present: &Present,
+    n: &Node,
+    class: Class,
+) -> Endpoint {
     let output = class == Class::Sink;
-    let key = w.cfg.device_for(&n.name, output).map(String::from);
-    let level = w.graph.level(n);
-    let dev = key.as_deref().and_then(|k| w.cfg.device.get(k));
+    let key = cfg.device_for(&n.name, output).map(String::from);
+    let level = graph.level(n);
+    let dev = key.as_deref().and_then(|k| cfg.device.get(k));
     Endpoint {
         id: n.id,
         name: n.name.clone(),
-        label: route::short(w.cfg, key.as_deref(), Some(n)),
+        label: route::short(cfg, key.as_deref(), Some(n)),
         description: n.label(),
         volume: level.as_ref().and_then(|l| l.volume()),
         muted: level.is_some_and(|l| l.mute),
-        default: w.graph.current(class).is_some_and(|d| d.id == n.id),
+        default: graph.current(class).is_some_and(|d| d.id == n.id),
         bluetooth: n.bluetooth,
         silent: dev.is_some_and(|d| d.silent),
         present: key
             .as_deref()
-            .and_then(|k| w.present.get(k).copied().flatten()),
-        asleep: w.graph.available(n) == Some(false),
-        icon: icon_for(w.cfg, key.as_deref(), n),
+            .and_then(|k| present.get(k).copied().flatten()),
+        asleep: graph.available(n) == Some(false),
+        icon: icon_for(cfg, key.as_deref(), n),
         key,
     }
+}
+
+fn endpoint(w: &World, n: &Node, class: Class) -> Endpoint {
+    endpoint_for(w.cfg, w.graph, w.present, n, class)
 }
 
 /// Endpoints in a stable order: the route's in its order, then the other
@@ -343,7 +358,13 @@ pub fn build(w: World) -> Snapshot {
                 id: n.id,
                 app: n.app_name().to_string(),
                 pid,
-                workspace: pid.and_then(|p| wsmute::workspace_of(w.windows, p, w.procs)),
+                workspace: pid.and_then(|p| match w.owners {
+                    Some(map) => map
+                        .get(&p)
+                        .and_then(Option::as_deref)
+                        .and_then(wsmute::workspace_from),
+                    None => wsmute::workspace_of(w.windows, p, w.procs),
+                }),
                 volume: level.as_ref().and_then(|l| l.volume()),
                 muted: level.is_some_and(|l| l.mute),
                 held: w.ledger.ours.contains(&n.id),
@@ -573,6 +594,7 @@ mod tests {
             ducked: &BTreeSet::new(),
             muted: &["10".to_string()].into(),
             procs: &NoProcs,
+            owners: None,
             picks: &BTreeMap::new(),
             presence: "coupler",
             log: &[],

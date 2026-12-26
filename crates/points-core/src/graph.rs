@@ -8,8 +8,11 @@
 //! (for a native stream's process), links (where a stream plays) and the
 //! `default` metadata.
 
+use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Class {
@@ -194,13 +197,612 @@ fn pid_of(props: &Value) -> Option<u32> {
         .find(|p| *p > 1)
 }
 
+fn is_tracked_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "PipeWire:Interface:Node"
+            | "PipeWire:Interface:Device"
+            | "PipeWire:Interface:Client"
+            | "PipeWire:Interface:Link"
+            | "PipeWire:Interface:Metadata"
+    )
+}
+
+fn de_default_if_null<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+fn de_string<'de, D>(d: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct StringVisitor;
+    impl<'de> Visitor<'de> for StringVisitor {
+        type Value = String;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a scalar value")
+        }
+
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(v.to_string())
+        }
+
+        fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+            Ok(v)
+        }
+
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(v.to_string())
+        }
+
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(v.to_string())
+        }
+
+        fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+            Ok(v.to_string())
+        }
+
+        fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(v.to_string())
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(String::new())
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(String::new())
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(String::new())
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok(String::new())
+        }
+    }
+    d.deserialize_any(StringVisitor)
+}
+
+fn de_opt_u32<'de, D>(d: D) -> Result<Option<u32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct OptU32Visitor;
+    impl<'de> Visitor<'de> for OptU32Visitor {
+        type Value = Option<u32>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a u32, numeric string, or null")
+        }
+
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(u32::try_from(v).ok())
+        }
+
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(u32::try_from(v).ok())
+        }
+
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(v.trim().parse().ok())
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+    }
+    d.deserialize_any(OptU32Visitor)
+}
+
+fn de_u64<'de, D>(d: D) -> Result<u64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct U64Visitor;
+    impl<'de> Visitor<'de> for U64Visitor {
+        type Value = u64;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a u64")
+        }
+
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(v)
+        }
+
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(u64::try_from(v).unwrap_or_default())
+        }
+
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(0)
+        }
+
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(0)
+        }
+
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(v.trim().parse().unwrap_or_default())
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(0)
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(0)
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(0)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok(0)
+        }
+    }
+    d.deserialize_any(U64Visitor)
+}
+
+#[derive(Debug, Default)]
+enum RawInfoField {
+    #[default]
+    Missing,
+    Null,
+    Object(Box<RawInfo>),
+}
+
+impl<'de> Deserialize<'de> for RawInfoField {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct InfoFieldVisitor;
+        impl<'de> Visitor<'de> for InfoFieldVisitor {
+            type Value = RawInfoField;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an info object or null")
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(RawInfoField::Null)
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(RawInfoField::Null)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                RawInfo::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(|info| RawInfoField::Object(Box::new(info)))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(RawInfoField::Missing)
+            }
+        }
+        d.deserialize_any(InfoFieldVisitor)
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawLevel {
+    #[serde(default, rename = "channelVolumes")]
+    channel_volumes: Option<Vec<f64>>,
+    #[serde(default)]
+    mute: Option<bool>,
+}
+
+impl RawLevel {
+    fn to_level(&self) -> Option<Level> {
+        Some(Level {
+            channels: self.channel_volumes.clone()?,
+            mute: self.mute.unwrap_or(false),
+        })
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawRoute {
+    #[serde(default, deserialize_with = "de_opt_u32")]
+    device: Option<u32>,
+    #[serde(default, deserialize_with = "de_string")]
+    direction: String,
+    #[serde(default)]
+    props: Option<RawLevel>,
+    #[serde(default, deserialize_with = "de_string")]
+    available: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawParams {
+    #[serde(default, rename = "Props", deserialize_with = "de_default_if_null")]
+    props: Option<Vec<RawLevel>>,
+    #[serde(default, rename = "Route", deserialize_with = "de_default_if_null")]
+    route: Option<Vec<RawRoute>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawProps {
+    #[serde(default, rename = "media.class", deserialize_with = "de_string")]
+    media_class: String,
+    #[serde(default, rename = "node.name", deserialize_with = "de_string")]
+    node_name: String,
+    #[serde(default, rename = "node.description", deserialize_with = "de_string")]
+    node_description: String,
+    #[serde(default, rename = "node.nick", deserialize_with = "de_string")]
+    node_nick: String,
+    #[serde(default, rename = "object.serial", deserialize_with = "de_u64")]
+    object_serial: u64,
+    #[serde(default, rename = "device.id", deserialize_with = "de_opt_u32")]
+    device_id: Option<u32>,
+    #[serde(
+        default,
+        rename = "card.profile.device",
+        deserialize_with = "de_opt_u32"
+    )]
+    profile_device: Option<u32>,
+    #[serde(default, rename = "device.api", deserialize_with = "de_string")]
+    device_api: String,
+    #[serde(default, rename = "device.icon-name", deserialize_with = "de_string")]
+    icon_name: String,
+    #[serde(default, rename = "device.form-factor", deserialize_with = "de_string")]
+    form_factor: String,
+    #[serde(default, rename = "device.icon_name", deserialize_with = "de_string")]
+    icon_name_alt: String,
+    #[serde(default, rename = "application.name", deserialize_with = "de_string")]
+    app: String,
+    #[serde(
+        default,
+        rename = "application.process.binary",
+        deserialize_with = "de_string"
+    )]
+    binary: String,
+    #[serde(
+        default,
+        rename = "application.process.id",
+        deserialize_with = "de_opt_u32"
+    )]
+    app_pid: Option<u32>,
+    #[serde(default, rename = "pipewire.sec.pid", deserialize_with = "de_opt_u32")]
+    sec_pid: Option<u32>,
+    #[serde(default, rename = "client.id", deserialize_with = "de_opt_u32")]
+    client_id: Option<u32>,
+    #[serde(default, rename = "media.role", deserialize_with = "de_string")]
+    role: String,
+    #[serde(default, rename = "target.object", deserialize_with = "de_string")]
+    target_object: String,
+    #[serde(default, rename = "node.target", deserialize_with = "de_string")]
+    node_target: String,
+}
+
+impl RawProps {
+    fn pid(&self) -> Option<u32> {
+        [self.app_pid, self.sec_pid]
+            .into_iter()
+            .flatten()
+            .find(|p| *p > 1)
+    }
+
+    fn form(&self) -> String {
+        [&self.icon_name, &self.form_factor, &self.icon_name_alt]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn wants(&self) -> String {
+        [&self.target_object, &self.node_target]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawInfo {
+    #[serde(default, deserialize_with = "de_string")]
+    state: String,
+    #[serde(default, deserialize_with = "de_default_if_null")]
+    props: RawProps,
+    #[serde(default, deserialize_with = "de_default_if_null")]
+    params: RawParams,
+    #[serde(default, rename = "output-node-id", deserialize_with = "de_opt_u32")]
+    output_node_id: Option<u32>,
+    #[serde(default, rename = "input-node-id", deserialize_with = "de_opt_u32")]
+    input_node_id: Option<u32>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawMetaProps {
+    #[serde(default, rename = "metadata.name", deserialize_with = "de_string")]
+    name: String,
+}
+
+#[derive(Debug, Default)]
+enum RawMetaValue {
+    #[default]
+    Remove,
+    Set(String),
+}
+
+impl<'de> Deserialize<'de> for RawMetaValue {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct MetaValueVisitor;
+        impl<'de> Visitor<'de> for MetaValueVisitor {
+            type Value = RawMetaValue;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a metadata value")
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(RawMetaValue::Remove)
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(RawMetaValue::Remove)
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(RawMetaValue::Set(v.to_string()))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(RawMetaValue::Set(v))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut name = String::new();
+                while let Some(k) = map.next_key::<String>()? {
+                    if k == "name" {
+                        name = map.next_value::<MetaNameWrap>()?.0;
+                    } else {
+                        let _ = map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(RawMetaValue::Set(name))
+            }
+
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(RawMetaValue::Set(String::new()))
+            }
+
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(RawMetaValue::Set(String::new()))
+            }
+
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(RawMetaValue::Set(String::new()))
+            }
+
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(RawMetaValue::Set(String::new()))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(RawMetaValue::Set(String::new()))
+            }
+        }
+        d.deserialize_any(MetaValueVisitor)
+    }
+}
+
+struct MetaNameWrap(String);
+
+impl<'de> Deserialize<'de> for MetaNameWrap {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct NameVisitor;
+        impl<'de> Visitor<'de> for NameVisitor {
+            type Value = MetaNameWrap;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a metadata name string or ignored value")
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(MetaNameWrap(v.to_string()))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(MetaNameWrap(v))
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(MetaNameWrap(String::new()))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(MetaNameWrap(String::new()))
+            }
+
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(MetaNameWrap(String::new()))
+            }
+
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(MetaNameWrap(String::new()))
+            }
+
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(MetaNameWrap(String::new()))
+            }
+
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(MetaNameWrap(String::new()))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(MetaNameWrap(String::new()))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(MetaNameWrap(String::new()))
+            }
+        }
+        d.deserialize_any(NameVisitor)
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawMetaEntry {
+    #[serde(default, deserialize_with = "de_opt_u32")]
+    subject: Option<u32>,
+    #[serde(default, deserialize_with = "de_string")]
+    key: String,
+    #[serde(default)]
+    value: RawMetaValue,
+}
+
+/// Minimal typed `pw-dump` object that skips untracked interfaces and
+/// verbose parameters (`EnumFormat`, `Format`, ports, modules) during JSON
+/// parsing.
+#[derive(Debug, Default)]
+pub struct RawObject {
+    id: Option<u32>,
+    kind: String,
+    info: RawInfoField,
+    props: Option<RawMetaProps>,
+    metadata: Option<Vec<RawMetaEntry>>,
+}
+
+impl<'de> Deserialize<'de> for RawObject {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct RawObjectVisitor;
+        impl<'de> Visitor<'de> for RawObjectVisitor {
+            type Value = RawObject;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a pw-dump object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut obj = RawObject::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "id" => obj.id = map.next_value::<OptU32Wrap>()?.0,
+                        "type" => obj.kind = map.next_value::<StringWrap>()?.0,
+                        "info" if !obj.kind.is_empty() && !is_tracked_kind(&obj.kind) => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                        "info" => obj.info = map.next_value::<RawInfoField>()?,
+                        "props"
+                            if !obj.kind.is_empty()
+                                && obj.kind != "PipeWire:Interface:Metadata" =>
+                        {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                        "props" => obj.props = map.next_value::<Option<RawMetaProps>>()?,
+                        "metadata"
+                            if !obj.kind.is_empty()
+                                && obj.kind != "PipeWire:Interface:Metadata" =>
+                        {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                        "metadata" => {
+                            obj.metadata = map.next_value::<Option<Vec<RawMetaEntry>>>()?
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(obj)
+            }
+        }
+
+        struct OptU32Wrap(Option<u32>);
+        impl<'de> Deserialize<'de> for OptU32Wrap {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                de_opt_u32(d).map(OptU32Wrap)
+            }
+        }
+
+        struct StringWrap(String);
+        impl<'de> Deserialize<'de> for StringWrap {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                de_string(d).map(StringWrap)
+            }
+        }
+
+        d.deserialize_map(RawObjectVisitor)
+    }
+}
+
 impl Graph {
     pub fn new() -> Graph {
         Graph::default()
     }
 
-    /// Folds in one batch of `pw-dump` objects.
-    pub fn apply(&mut self, batch: &[Value]) {
+    /// Folds in one typed batch from [`raw_batches`]. Returns `true` only when
+    /// a tracked node, device, client, link or `default` metadata entry changed.
+    pub fn apply_raw(&mut self, batch: &[RawObject]) -> bool {
+        let mut changed = false;
+        for obj in batch {
+            let Some(id) = obj.id else {
+                continue;
+            };
+            if obj.kind.is_empty() && matches!(obj.info, RawInfoField::Null) {
+                changed |= self.remove(id);
+                continue;
+            }
+            changed |= match obj.kind.as_str() {
+                "PipeWire:Interface:Node" => self.raw_node(id, &obj.info),
+                "PipeWire:Interface:Device" => self.raw_device(id, &obj.info),
+                "PipeWire:Interface:Client" => self.raw_client(id, &obj.info),
+                "PipeWire:Interface:Link" => self.raw_link(id, &obj.info),
+                "PipeWire:Interface:Metadata" => {
+                    self.raw_metadata(id, obj.props.as_ref(), obj.metadata.as_deref())
+                }
+                _ => false,
+            };
+        }
+        changed
+    }
+
+    /// Folds in one batch of `pw-dump` objects. Returns `true` only when a
+    /// tracked node, device, client, link or `default` metadata entry changed.
+    pub fn apply(&mut self, batch: &[Value]) -> bool {
+        let mut changed = false;
         for obj in batch {
             let Some(id) = u32_of(obj, "id") else {
                 continue;
@@ -208,40 +810,203 @@ impl Graph {
             let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
             // A removal: no info, no metadata, no type.
             if kind.is_empty() && obj.get("info").is_some_and(Value::is_null) {
-                self.remove(id);
+                changed |= self.remove(id);
                 continue;
             }
-            match kind {
+            changed |= match kind {
                 "PipeWire:Interface:Node" => self.node(id, obj),
                 "PipeWire:Interface:Device" => self.device(id, obj),
                 "PipeWire:Interface:Client" => self.client(id, obj),
                 "PipeWire:Interface:Link" => self.link(id, obj),
                 "PipeWire:Interface:Metadata" => self.metadata(id, obj),
-                _ => {}
-            }
+                _ => false,
+            };
         }
+        changed
     }
 
-    fn remove(&mut self, id: u32) {
-        self.nodes.remove(&id);
-        self.devices.remove(&id);
-        self.clients.remove(&id);
-        self.links.remove(&id);
+    fn remove(&mut self, id: u32) -> bool {
+        let mut changed = false;
+        changed |= self.nodes.remove(&id).is_some();
+        changed |= self.devices.remove(&id).is_some();
+        changed |= self.clients.remove(&id).is_some();
+        changed |= self.links.remove(&id).is_some();
         if self.defaults_id == Some(id) {
             self.defaults_id = None;
+            changed |= !self.defaults.is_empty();
             self.defaults.clear();
         }
+        changed
     }
 
-    fn node(&mut self, id: u32, obj: &Value) {
+    fn store_node(&mut self, id: u32, mut node: Node) -> bool {
+        if node.level.is_none() {
+            // A batch without params keeps the level it had.
+            node.level = self.nodes.get(&id).and_then(|n| n.level.clone());
+        }
+        if self.nodes.get(&id) == Some(&node) {
+            return false;
+        }
+        self.nodes.insert(id, node);
+        true
+    }
+
+    fn store_device(&mut self, id: u32, routes: Option<Vec<Route>>) -> bool {
+        let routes = routes
+            .or_else(|| self.devices.get(&id).map(|d| d.routes.clone()))
+            .unwrap_or_default();
+        let dev = Device { id, routes };
+        if self.devices.get(&id) == Some(&dev) {
+            return false;
+        }
+        self.devices.insert(id, dev);
+        true
+    }
+
+    fn store_client(&mut self, id: u32, pid: Option<u32>) -> bool {
+        let client = Client { id, pid };
+        if self.clients.get(&id) == Some(&client) {
+            return false;
+        }
+        self.clients.insert(id, client);
+        true
+    }
+
+    fn store_link(&mut self, id: u32, from: u32, to: u32) -> bool {
+        let link = Link { from, to };
+        if self.links.get(&id) == Some(&link) {
+            return false;
+        }
+        self.links.insert(id, link);
+        true
+    }
+
+    fn raw_node(&mut self, id: u32, info: &RawInfoField) -> bool {
+        let RawInfoField::Object(info) = info else {
+            return false;
+        };
+        let props = &info.props;
+        let class = Class::parse(&props.media_class);
+        if class.is_none() {
+            return self.nodes.remove(&id).is_some();
+        }
+        let level = info
+            .params
+            .props
+            .as_deref()
+            .and_then(|list| list.iter().find_map(RawLevel::to_level));
+        let node = Node {
+            id,
+            class,
+            name: props.node_name.clone(),
+            description: props.node_description.clone(),
+            nick: props.node_nick.clone(),
+            serial: props.object_serial,
+            device_id: props.device_id,
+            profile_device: props.profile_device,
+            bluetooth: props.device_api == "bluez5" || props.node_name.starts_with("bluez_"),
+            form: props.form(),
+            app: props.app.clone(),
+            binary: props.binary.clone(),
+            pid: props.pid(),
+            client: props.client_id,
+            role: props.role.clone(),
+            wants: props.wants(),
+            state: info.state.clone(),
+            level,
+        };
+        self.store_node(id, node)
+    }
+
+    fn raw_device(&mut self, id: u32, info: &RawInfoField) -> bool {
+        let RawInfoField::Object(info) = info else {
+            return false;
+        };
+        if info.props.media_class != "Audio/Device" {
+            return false;
+        }
+        let routes = info.params.route.as_deref().map(|list| {
+            list.iter()
+                .filter_map(|r| {
+                    Some(Route {
+                        device: r.device?,
+                        output: r.direction == "Output",
+                        level: r.props.as_ref()?.to_level()?,
+                        available: match r.available.as_str() {
+                            "yes" => Some(true),
+                            "no" => Some(false),
+                            _ => None,
+                        },
+                    })
+                })
+                .collect()
+        });
+        self.store_device(id, routes)
+    }
+
+    fn raw_client(&mut self, id: u32, info: &RawInfoField) -> bool {
+        let RawInfoField::Object(info) = info else {
+            return false;
+        };
+        self.store_client(id, info.props.pid())
+    }
+
+    fn raw_link(&mut self, id: u32, info: &RawInfoField) -> bool {
+        let RawInfoField::Object(info) = info else {
+            return false;
+        };
+        let (Some(from), Some(to)) = (info.output_node_id, info.input_node_id) else {
+            return false;
+        };
+        self.store_link(id, from, to)
+    }
+
+    fn raw_metadata(
+        &mut self,
+        id: u32,
+        props: Option<&RawMetaProps>,
+        entries: Option<&[RawMetaEntry]>,
+    ) -> bool {
+        let name = props.map(|p| p.name.as_str()).unwrap_or("");
+        if name != "default" && self.defaults_id != Some(id) {
+            return false;
+        }
+        let mut changed = false;
+        if self.defaults_id != Some(id) {
+            changed |= !self.defaults.is_empty();
+            self.defaults.clear();
+            self.defaults_id = Some(id);
+        }
+        let Some(entries) = entries else {
+            return changed;
+        };
+        for e in entries {
+            if e.subject != Some(0) {
+                continue;
+            }
+            match &e.value {
+                RawMetaValue::Remove => {
+                    changed |= self.defaults.remove(&e.key).is_some();
+                }
+                RawMetaValue::Set(val) => {
+                    if self.defaults.get(&e.key) != Some(val) {
+                        self.defaults.insert(e.key.clone(), val.clone());
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    fn node(&mut self, id: u32, obj: &Value) -> bool {
         let Some(info) = obj.get("info").filter(|i| i.is_object()) else {
-            return;
+            return false;
         };
         let props = info.get("props").unwrap_or(&Value::Null);
         let class = Class::parse(&str_of(props, "media.class"));
         if class.is_none() {
-            self.nodes.remove(&id);
-            return;
+            return self.nodes.remove(&id).is_some();
         }
         let level = info
             .get("params")
@@ -279,19 +1044,18 @@ impl Graph {
                 .find(|s| !s.is_empty())
                 .unwrap_or_default(),
             state: str_of(info, "state"),
-            // A batch without params keeps the level it had.
-            level: level.or_else(|| self.nodes.get(&id).and_then(|n| n.level.clone())),
+            level,
         };
-        self.nodes.insert(id, node);
+        self.store_node(id, node)
     }
 
-    fn device(&mut self, id: u32, obj: &Value) {
+    fn device(&mut self, id: u32, obj: &Value) -> bool {
         let Some(info) = obj.get("info").filter(|i| i.is_object()) else {
-            return;
+            return false;
         };
         let props = info.get("props").unwrap_or(&Value::Null);
         if str_of(props, "media.class") != "Audio/Device" {
-            return;
+            return false;
         }
         let routes: Option<Vec<Route>> = info
             .get("params")
@@ -313,53 +1077,46 @@ impl Graph {
                     })
                     .collect()
             });
-        let routes = routes
-            .or_else(|| self.devices.get(&id).map(|d| d.routes.clone()))
-            .unwrap_or_default();
-        self.devices.insert(id, Device { id, routes });
+        self.store_device(id, routes)
     }
 
-    fn client(&mut self, id: u32, obj: &Value) {
+    fn client(&mut self, id: u32, obj: &Value) -> bool {
         let Some(info) = obj.get("info").filter(|i| i.is_object()) else {
-            return;
+            return false;
         };
         let props = info.get("props").unwrap_or(&Value::Null);
-        self.clients.insert(
-            id,
-            Client {
-                id,
-                pid: pid_of(props),
-            },
-        );
+        self.store_client(id, pid_of(props))
     }
 
-    fn link(&mut self, id: u32, obj: &Value) {
+    fn link(&mut self, id: u32, obj: &Value) -> bool {
         let Some(info) = obj.get("info").filter(|i| i.is_object()) else {
-            return;
+            return false;
         };
         let (Some(from), Some(to)) = (
             u32_of(info, "output-node-id"),
             u32_of(info, "input-node-id"),
         ) else {
-            return;
+            return false;
         };
-        self.links.insert(id, Link { from, to });
+        self.store_link(id, from, to)
     }
 
-    fn metadata(&mut self, id: u32, obj: &Value) {
+    fn metadata(&mut self, id: u32, obj: &Value) -> bool {
         let name = obj
             .get("props")
             .map(|p| str_of(p, "metadata.name"))
             .unwrap_or_default();
         if name != "default" && self.defaults_id != Some(id) {
-            return;
+            return false;
         }
+        let mut changed = false;
         if self.defaults_id != Some(id) {
+            changed |= !self.defaults.is_empty();
             self.defaults.clear();
             self.defaults_id = Some(id);
         }
         let Some(entries) = obj.get("metadata").and_then(Value::as_array) else {
-            return;
+            return changed;
         };
         for e in entries {
             if u32_of(e, "subject") != Some(0) {
@@ -368,7 +1125,7 @@ impl Graph {
             let key = str_of(e, "key");
             match e.get("value") {
                 None | Some(Value::Null) => {
-                    self.defaults.remove(&key);
+                    changed |= self.defaults.remove(&key).is_some();
                 }
                 Some(v) => {
                     let name = v
@@ -377,10 +1134,14 @@ impl Graph {
                         .map(String::from)
                         .or_else(|| v.as_str().map(String::from))
                         .unwrap_or_default();
-                    self.defaults.insert(key, name);
+                    if self.defaults.get(&key) != Some(&name) {
+                        self.defaults.insert(key, name);
+                        changed = true;
+                    }
                 }
             }
         }
+        changed
     }
 
     /// A node's volume and mute as wpctl reports them: a card's device
@@ -476,6 +1237,14 @@ impl Graph {
 /// Reads `pw-dump --monitor`: a run of JSON arrays, each a batch.
 pub fn batches<R: std::io::Read>(r: R) -> impl Iterator<Item = serde_json::Result<Vec<Value>>> {
     serde_json::Deserializer::from_reader(r).into_iter::<Vec<Value>>()
+}
+
+/// Reads `pw-dump --monitor` into minimal typed [`RawObject`] batches,
+/// skipping untracked interfaces and verbose params like `EnumFormat`.
+pub fn raw_batches<R: std::io::Read>(
+    r: R,
+) -> impl Iterator<Item = serde_json::Result<Vec<RawObject>>> {
+    serde_json::Deserializer::from_reader(r).into_iter::<Vec<RawObject>>()
 }
 
 #[cfg(test)]
@@ -582,5 +1351,142 @@ mod tests {
         let all: Vec<_> = batches(text.as_bytes()).collect();
         assert_eq!(all.len(), 3);
         assert!(all.iter().all(|b| b.is_ok()));
+    }
+
+    #[test]
+    fn typed_apply_matches_fixture_and_detects_only_tracked_changes() {
+        let fixture = include_str!("../fixtures/pw-dump.json");
+        let raw: Vec<RawObject> = serde_json::from_str(fixture).unwrap();
+        let mut g_raw = Graph::new();
+        assert!(g_raw.apply_raw(&raw));
+        assert_eq!(g_raw, desk());
+
+        // Re-applying identical tracked state reports no change.
+        assert!(!g_raw.apply_raw(&raw));
+
+        // Ports, modules, video nodes, untracked metadata, and EnumFormat-only
+        // updates on an audio node return false.
+        let sink = g_raw.current(Class::Sink).unwrap();
+        let ignored: Vec<RawObject> = serde_json::from_value(json!([
+            {
+                "id": 700,
+                "type": "PipeWire:Interface:Port",
+                "info": {
+                    "props": {"node.id": sink.id},
+                    "params": {"EnumFormat": [{"mediaType": "audio", "rate": 48000}]}
+                }
+            },
+            {
+                "id": 701,
+                "type": "PipeWire:Interface:Module",
+                "info": {"props": {"module.name": "libpipewire-module-protocol-native"}}
+            },
+            {
+                "id": 702,
+                "type": "PipeWire:Interface:Node",
+                "info": {
+                    "state": "running",
+                    "props": {"media.class": "Video/Source", "node.name": "webcam"},
+                    "params": {"EnumFormat": [{"mediaType": "video"}]}
+                }
+            },
+            {
+                "id": 703,
+                "type": "PipeWire:Interface:Metadata",
+                "props": {"metadata.name": "settings"},
+                "metadata": [{"subject": 0, "key": "log.level", "value": "3"}]
+            },
+            {
+                "id": 700,
+                "info": null
+            },
+            {
+                "id": sink.id,
+                "type": "PipeWire:Interface:Node",
+                "info": {
+                    "state": sink.state,
+                    "props": {
+                        "media.class": "Audio/Sink",
+                        "node.name": sink.name,
+                        "node.description": sink.description,
+                        "node.nick": sink.nick,
+                        "object.serial": sink.serial,
+                        "device.id": sink.device_id,
+                        "card.profile.device": sink.profile_device,
+                        "device.api": "alsa",
+                        "device.icon-name": sink.form,
+                        "client.id": sink.client,
+                    },
+                    "params": {
+                        "EnumFormat": [{"mediaType": "audio", "format": "F32LE"}],
+                        "Format": [{"mediaType": "audio", "rate": 48000}]
+                    }
+                }
+            }
+        ]))
+        .unwrap();
+        assert!(!g_raw.apply_raw(&ignored));
+
+        // A tracked audio metadata delta returns true, then false when repeated.
+        let meta = g_raw.defaults_id.unwrap();
+        let meta_delta: Vec<RawObject> = serde_json::from_value(json!([{
+            "id": meta,
+            "type": "PipeWire:Interface:Metadata",
+            "props": {"metadata.name": "default"},
+            "metadata": [{"subject": 0, "key": "default.audio.sink", "value": {"name": "agents_mute"}}]
+        }]))
+        .unwrap();
+        assert!(g_raw.apply_raw(&meta_delta));
+        assert!(!g_raw.apply_raw(&meta_delta));
+        assert_eq!(g_raw.current(Class::Sink).unwrap().name, "agents_mute");
+
+        // A tracked audio stream arriving and being removed return true.
+        let stream: Vec<RawObject> = serde_json::from_value(json!([{
+            "id": 950,
+            "type": "PipeWire:Interface:Node",
+            "info": {
+                "state": "running",
+                "props": {"media.class": "Stream/Output/Audio", "application.name": "mpv"},
+                "params": {"Props": [{"mute": false, "channelVolumes": [0.5, 0.5]}]}
+            }
+        }]))
+        .unwrap();
+        assert!(g_raw.apply_raw(&stream));
+        assert!(!g_raw.apply_raw(&stream));
+        let remove: Vec<RawObject> =
+            serde_json::from_value(json!([{"id": 950, "info": null}])).unwrap();
+        assert!(g_raw.apply_raw(&remove));
+        assert!(!g_raw.apply_raw(&remove));
+    }
+
+    #[test]
+    fn raw_metadata_consumes_non_string_names_without_failing() {
+        let batch: Vec<RawObject> = serde_json::from_value(json!([
+            {
+                "id": 40,
+                "type": "PipeWire:Interface:Metadata",
+                "props": {"metadata.name": "default"},
+                "metadata": [
+                    {"subject": 0, "key": "k.null", "value": {"name": null, "extra": 1}},
+                    {"subject": 0, "key": "k.num", "value": {"name": 42, "extra": "ok"}},
+                    {"subject": 0, "key": "k.bool", "value": {"name": true, "extra": false}},
+                    {"subject": 0, "key": "k.obj", "value": {"name": {"nested": [1, 2]}, "extra": 2}},
+                    {"subject": 0, "key": "k.arr", "value": {"name": ["a", "b"], "extra": 3}},
+                    {"subject": 0, "key": "default.audio.sink", "value": {"name": "desk_sink"}}
+                ]
+            }
+        ]))
+        .unwrap();
+        let mut g = Graph::new();
+        assert!(g.apply_raw(&batch));
+        assert_eq!(g.defaults.get("k.null").map(String::as_str), Some(""));
+        assert_eq!(g.defaults.get("k.num").map(String::as_str), Some(""));
+        assert_eq!(g.defaults.get("k.bool").map(String::as_str), Some(""));
+        assert_eq!(g.defaults.get("k.obj").map(String::as_str), Some(""));
+        assert_eq!(g.defaults.get("k.arr").map(String::as_str), Some(""));
+        assert_eq!(
+            g.defaults.get("default.audio.sink").map(String::as_str),
+            Some("desk_sink")
+        );
     }
 }

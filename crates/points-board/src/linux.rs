@@ -64,7 +64,21 @@ pub fn main() -> glib::ExitCode {
         }
         // One drawer open at a time across the apps: another app's drawer
         // opening closes this one.
-        let drawers = boot::join_drawers("points", &tx, || Msg::OtherDrawerOpened);
+        let drawers = boot::join_drawers_when("points", board.drawer().open_flag(), &tx, || {
+            Msg::OtherDrawerOpened
+        });
+        let cmd = board.cmd_sender();
+        board
+            .drawer()
+            .set_presence(bar_anchor::drawer::Presence::new(move |open| {
+                cmd.send(points_core::protocol::Request::Presence { open });
+            }));
+        let osd_weak = std::rc::Rc::downgrade(&board.osd);
+        board
+            .drawer()
+            .enable_idle_exit(app, std::time::Duration::from_secs(600), move || {
+                osd_weak.upgrade().is_none_or(|o| !o.is_visible())
+            });
         boot::on_terminate({
             let (drawer, app) = (board.drawer().clone(), app.clone());
             move || drawer.quit(&app)
