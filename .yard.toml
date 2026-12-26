@@ -1,10 +1,12 @@
 # Switchyard (Lamproom/switchyard): `yard exec` and `lowprio` from this repo
-# run in Docker on hoarfrost or rime (docker/yard.Dockerfile), here only when
-# both are full or down. Builds land in a target kept on the place, so only
-# what changed rebuilds; nothing comes back. Anything that needs this desk
-# (PipeWire, the drawer's screenshots, the release, git push) runs with
-# LOWPRIO_HERE=1, as the pre-push hook does.
+# run in Docker on hoarfrost or rime (docker/yard.Dockerfile, a copy of
+# bar-anchor's tools/yard.Dockerfile), here only when both are full or down.
+# Builds land in a target kept on the place, so only what changed rebuilds;
+# release builds bring their artifacts back through .yard-out. The pre-push
+# checks run there too. Anything that needs this desk (PipeWire, the drawer's
+# screenshots, git push) runs with LOWPRIO_HERE=1.
 [remote]
 image = "docker/yard.Dockerfile"
 caches = ["target", ".yard-cargo"]
+outputs = [".yard-out"]
 places = ["hoarfrost", "rime", "here"]
