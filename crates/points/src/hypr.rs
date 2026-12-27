@@ -1,13 +1,10 @@
-//! Hyprland: which window sits on which workspace. The event socket says
-//! when a window opens, closes or moves; `j/clients` then says where every
-//! window is. Primary socket lookup and queries go through `bar_anchor::hypr`;
-//! the `$XDG_RUNTIME_DIR/hypr` fallback stays until `bar-anchor v0.9.0` ships
-//! daemon-resilient Hyprland socket discovery, because a systemd service may
-//! lack Hyprland's signature or keep an old one after Hyprland restarts.
+//! Compositor windows and workspaces via `bar-anchor`. Hyprland's event
+//! socket wakes the watcher on window changes; `bar_anchor::wm` queries
+//! windows and the focused workspace.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
 use std::time::Duration;
 
 const EVENTS: [&str; 5] = [
@@ -18,71 +15,36 @@ const EVENTS: [&str; 5] = [
     "configreloaded",
 ];
 
-/// Fallback scan of `$XDG_RUNTIME_DIR/hypr` for the newest instance with an
-/// event socket, kept until `bar-anchor v0.9.0` adds daemon-resilient lookup.
-fn fallback_dir() -> Option<PathBuf> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() })));
-    let base = runtime.join("hypr");
-    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&base)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.join(".socket2.sock").exists())
-        .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
-        .collect();
-    dirs.sort();
-    dirs.pop().map(|(_, p)| p)
-}
-
-/// The active Hyprland instance's socket directory.
-pub fn dir() -> Option<PathBuf> {
-    if let Some(sock) = bar_anchor::hypr::socket()
-        && UnixStream::connect(&sock).is_ok()
-        && let Some(d) = sock
-            .parent()
-            .filter(|d| d.join(".socket2.sock").exists())
-            .map(std::path::Path::to_path_buf)
-    {
-        return Some(d);
-    }
-    fallback_dir()
-}
-
-/// One request to Hyprland's command socket.
-pub fn query(cmd: &str) -> Option<String> {
-    if let Ok(out) = bar_anchor::hypr::query(cmd) {
-        return Some(out);
-    }
-    let sock = fallback_dir()?.join(".socket.sock");
-    if bar_anchor::hypr::socket().as_deref() == Some(sock.as_path()) {
-        return None;
-    }
-    let mut s = UnixStream::connect(sock).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
-    s.set_write_timeout(Some(Duration::from_secs(1))).ok()?;
-    s.write_all(cmd.as_bytes()).ok()?;
-    let mut out = String::new();
-    s.take(16 << 20).read_to_string(&mut out).ok()?;
-    Some(out)
-}
-
 pub fn clients() -> Option<points_core::wsmute::Windows> {
-    points_core::wsmute::parse_clients(&query("j/clients")?)
+    let wins = bar_anchor::wm::windows().ok()?;
+    let mut out = points_core::wsmute::Windows::new();
+    for w in wins {
+        let Some(pid) = w.pid.and_then(|p| u32::try_from(p).ok()) else {
+            continue;
+        };
+        let mut keys = BTreeSet::new();
+        keys.insert(w.workspace_id.to_string());
+        if !w.workspace_name.is_empty() {
+            keys.insert(w.workspace_name);
+        }
+        out.entry(pid).or_default().push(keys);
+    }
+    Some(out)
 }
 
 /// The focused workspace's id.
 pub fn active_workspace() -> Option<String> {
-    let v: serde_json::Value = serde_json::from_str(&query("j/activeworkspace")?).ok()?;
-    v.get("id").and_then(|i| i.as_i64()).map(|i| i.to_string())
+    bar_anchor::wm::active_workspace()
+        .ok()
+        .flatten()
+        .map(|w| w.id.to_string())
 }
 
 /// Calls `changed` on every window event, and once on each (re)connect.
 /// Never returns; waits and retries while Hyprland is away.
 pub fn watch(mut changed: impl FnMut()) -> ! {
     loop {
-        if let Some(sock) = dir().map(|d| d.join(".socket2.sock"))
+        if let Some(sock) = bar_anchor::hypr::event_socket()
             && let Ok(s) = UnixStream::connect(&sock)
         {
             changed();
