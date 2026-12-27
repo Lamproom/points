@@ -1,8 +1,9 @@
 //! Hyprland: which window sits on which workspace. The event socket says
 //! when a window opens, closes or moves; `j/clients` then says where every
-//! window is. A systemd service may not have Hyprland's signature, or keep
-//! an old one after Hyprland restarts, so the newest instance on disk is
-//! used when the variable's is gone.
+//! window is. Primary socket lookup and queries go through `bar_anchor::hypr`;
+//! the `$XDG_RUNTIME_DIR/hypr` fallback stays until `bar-anchor v0.9.0` ships
+//! daemon-resilient Hyprland socket discovery, because a systemd service may
+//! lack Hyprland's signature or keep an old one after Hyprland restarts.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -17,18 +18,13 @@ const EVENTS: [&str; 5] = [
     "configreloaded",
 ];
 
-/// The newest Hyprland instance's socket directory.
-pub fn dir() -> Option<PathBuf> {
+/// Fallback scan of `$XDG_RUNTIME_DIR/hypr` for the newest instance with an
+/// event socket, kept until `bar-anchor v0.9.0` adds daemon-resilient lookup.
+fn fallback_dir() -> Option<PathBuf> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() })));
     let base = runtime.join("hypr");
-    if let Ok(sig) = std::env::var("HYPRLAND_INSTANCE_SIGNATURE") {
-        let d = base.join(sig);
-        if d.join(".socket2.sock").exists() && UnixStream::connect(d.join(".socket.sock")).is_ok() {
-            return Some(d);
-        }
-    }
     let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&base)
         .ok()?
         .filter_map(|e| e.ok())
@@ -40,9 +36,30 @@ pub fn dir() -> Option<PathBuf> {
     dirs.pop().map(|(_, p)| p)
 }
 
+/// The active Hyprland instance's socket directory.
+pub fn dir() -> Option<PathBuf> {
+    if let Some(sock) = bar_anchor::hypr::socket()
+        && UnixStream::connect(&sock).is_ok()
+        && let Some(d) = sock
+            .parent()
+            .filter(|d| d.join(".socket2.sock").exists())
+            .map(std::path::Path::to_path_buf)
+    {
+        return Some(d);
+    }
+    fallback_dir()
+}
+
 /// One request to Hyprland's command socket.
 pub fn query(cmd: &str) -> Option<String> {
-    let mut s = UnixStream::connect(dir()?.join(".socket.sock")).ok()?;
+    if let Ok(out) = bar_anchor::hypr::query(cmd) {
+        return Some(out);
+    }
+    let sock = fallback_dir()?.join(".socket.sock");
+    if bar_anchor::hypr::socket().as_deref() == Some(sock.as_path()) {
+        return None;
+    }
+    let mut s = UnixStream::connect(sock).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
     s.set_write_timeout(Some(Duration::from_secs(1))).ok()?;
     s.write_all(cmd.as_bytes()).ok()?;
