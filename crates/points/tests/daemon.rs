@@ -189,6 +189,8 @@ fn cmd(dir: &Path) -> Command {
         .env("POINTS_WIREPLUMBER_DIR", dir.join("wp"))
         .env("POINTS_PEERS_DIR", dir.join("peers"))
         .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+        .env_remove("SWAYSOCK")
+        .env_remove("NIRI_SOCKET")
         .env_remove("WAYLAND_DISPLAY");
     c
 }
@@ -528,4 +530,206 @@ fn music_ducks_under_a_voice_stream() {
         state.contains("ducked_apps") && state.contains("Spotify"),
         "{state}"
     );
+}
+
+fn encode_sway_frame(kind: u32, payload: &[u8]) -> Vec<u8> {
+    let len = u32::try_from(payload.len()).unwrap();
+    let mut frame = Vec::with_capacity(14 + payload.len());
+    frame.extend_from_slice(b"i3-ipc");
+    frame.extend_from_slice(&len.to_ne_bytes());
+    frame.extend_from_slice(&kind.to_ne_bytes());
+    frame.extend_from_slice(payload);
+    frame
+}
+
+fn read_sway_frame(r: &mut impl std::io::Read) -> Option<(u32, Vec<u8>)> {
+    let mut head = [0u8; 14];
+    let n = r.read(&mut head[..1]).ok()?;
+    if n == 0 {
+        return None;
+    }
+    r.read_exact(&mut head[1..]).ok()?;
+    assert_eq!(&head[..6], b"i3-ipc");
+    let len = u32::from_ne_bytes([head[6], head[7], head[8], head[9]]);
+    let kind = u32::from_ne_bytes([head[10], head[11], head[12], head[13]]);
+    let mut body = vec![0u8; len as usize];
+    r.read_exact(&mut body).ok()?;
+    Some((kind, body))
+}
+
+#[test]
+fn sway_workspace_mute_reacts_to_events() {
+    use std::io::Write;
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let pid = std::process::id();
+    let batch = format!(
+        r#"[
+ {{"id": 900, "type": "PipeWire:Interface:Client", "info": {{"props": {{"pipewire.sec.pid": {pid}}}}}}},
+ {{"id": 901, "type": "PipeWire:Interface:Node", "info": {{"state": "running",
+   "props": {{"media.class": "Stream/Output/Audio", "application.name": "mpv", "node.name": "mpv", "client.id": 900}},
+   "params": {{"Props": [{{"mute": false, "channelVolumes": [0.125, 0.125]}}]}}}}}},
+ {{"id": 902, "type": "PipeWire:Interface:Link", "info": {{"output-node-id": 901, "input-node-id": 83}}}}
+]"#
+    );
+
+    let ws_num = Arc::new(AtomicI64::new(2));
+    let sub_stream: Arc<Mutex<Option<std::os::unix::net::UnixStream>>> = Arc::new(Mutex::new(None));
+    let dir = std::env::temp_dir().join(format!("points-e2e-sway-ws-{pid}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let bin = dir.join("bin");
+    for d in ["bin", "config", "state", "run", "xdg", "wp", "peers"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../points-core/fixtures/pw-dump.json");
+    let extra = dir.join("batch.json");
+    std::fs::write(&extra, &batch).unwrap();
+    script(
+        &bin.join("pw-dump"),
+        &format!(
+            "cat '{}'\nsleep 0.3\ncat '{}'\nexec sleep 30",
+            fixture.display(),
+            extra.display()
+        ),
+    );
+    script(
+        &bin.join("wpctl"),
+        &format!("echo \"$*\" >> '{}'", dir.join("wpctl.log").display()),
+    );
+    script(
+        &bin.join("notify-send"),
+        &format!(
+            "echo \"$*\" >> '{}'\necho 7\nexec sleep 30",
+            dir.join("cards.log").display()
+        ),
+    );
+    script(
+        &bin.join("pw-metadata"),
+        &format!(
+            "echo \"pw-metadata $*\" >> '{}'",
+            dir.join("wpctl.log").display()
+        ),
+    );
+    script(
+        &bin.join("coupler"),
+        r#"case "$1" in
+  devices) echo '[{"id":"arctis-nova-pro","kind":"headset","name":"Arctis Nova Pro Wireless","connected":false,"battery_percent":null,"charging":null}]' ;;
+  watch) exec sleep 30 ;;
+esac"#,
+    );
+    std::fs::write(dir.join("config/config.toml"), CONFIG).unwrap();
+
+    let sock = dir.join("sway.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let ws_srv = ws_num.clone();
+    let sub_srv = sub_stream.clone();
+    std::thread::spawn(move || {
+        for incoming in listener.incoming() {
+            let Ok(mut s) = incoming else { break };
+            let ws_conn = ws_srv.clone();
+            let sub_conn = sub_srv.clone();
+            std::thread::spawn(move || {
+                while let Some((kind, payload)) = read_sway_frame(&mut s) {
+                    match kind {
+                        // GET_WORKSPACES
+                        1 => {
+                            let reply = r#"[{"num":10,"name":"10","output":"eDP-1","focused":true,"visible":true,"urgent":false,"rect":{"x":0,"y":0,"width":1920,"height":1080}}]"#;
+                            if s.write_all(&encode_sway_frame(1, reply.as_bytes()))
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        // SUBSCRIBE
+                        2 => {
+                            assert_eq!(payload, br#"["window","workspace"]"#);
+                            if s.write_all(&encode_sway_frame(2, br#"{"success":true}"#))
+                                .is_err()
+                            {
+                                break;
+                            }
+                            let _ = s.flush();
+                            *sub_conn.lock().unwrap() = Some(s);
+                            return;
+                        }
+                        // GET_TREE
+                        4 => {
+                            let ws = ws_conn.load(Ordering::SeqCst);
+                            let reply = format!(
+                                r#"{{"id":1,"type":"root","nodes":[{{"id":2,"type":"output","name":"eDP-1","nodes":[{{"id":3,"type":"workspace","num":{ws},"name":"{ws}","visible":true,"nodes":[{{"id":42,"type":"con","name":"mpv","app_id":"mpv","pid":{pid},"focused":true,"rect":{{"x":0,"y":0,"width":800,"height":600}},"nodes":[],"floating_nodes":[]}}],"floating_nodes":[]}}],"floating_nodes":[]}}],"floating_nodes":[]}}"#
+                            );
+                            if s.write_all(&encode_sway_frame(4, reply.as_bytes()))
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        _ => break,
+                    }
+                    let _ = s.flush();
+                }
+            });
+        }
+    });
+
+    let mut sway_cmd = cmd(&dir);
+    sway_cmd.env("SWAYSOCK", &sock);
+    let daemon = sway_cmd.arg("daemon").spawn().unwrap();
+    let d = Desk { dir, daemon };
+    let sway_run = |args: &[&str]| {
+        let mut c = cmd(&d.dir);
+        c.env("SWAYSOCK", &sock);
+        let out = c.args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "points {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    d.wait_for(|| {
+        let mut c = cmd(&d.dir);
+        c.env("SWAYSOCK", &sock);
+        c.args(["status", "--json"])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("\"live\": true"))
+    });
+    d.wait_for(|| {
+        let ls = sway_run(&["ls", "--json"]);
+        ls.contains("\"mpv\"") && ls.contains("\"workspace\": \"2\"")
+    });
+    d.wait_for(|| sub_stream.lock().unwrap().is_some());
+
+    // Move window to muted workspace 10 and push a Sway window event.
+    ws_num.store(10, Ordering::SeqCst);
+    {
+        let mut guard = sub_stream.lock().unwrap();
+        let s = guard.as_mut().unwrap();
+        s.write_all(&encode_sway_frame(0x8000_0003, br#"{"change":"move"}"#))
+            .unwrap();
+        s.flush().unwrap();
+    }
+    d.wait_for(|| {
+        d.wpctl()
+            .contains("pw-metadata 901 target.object agents_mute")
+    });
+
+    // Move window back to workspace 2 and push another Sway window event.
+    ws_num.store(2, Ordering::SeqCst);
+    {
+        let mut guard = sub_stream.lock().unwrap();
+        let s = guard.as_mut().unwrap();
+        s.write_all(&encode_sway_frame(0x8000_0003, br#"{"change":"move"}"#))
+            .unwrap();
+        s.flush().unwrap();
+    }
+    d.wait_for(|| d.wpctl().contains("pw-metadata -d 901 target.object"));
+
+    // `mute-workspace` with no argument resolves the focused Sway workspace (10).
+    let said = sway_run(&["mute-workspace"]);
+    assert!(said.contains("Workspace 10 plays sound again"), "{said}");
 }

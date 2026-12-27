@@ -1,4 +1,4 @@
-//! The daemon: the PipeWire graph, Hyprland's windows and Coupler's word
+//! The daemon: the PipeWire graph, the compositor's windows and Coupler's word
 //! on the headset come in on their own threads; each change runs
 //! [`react`] under one lock, which applies the route rules
 //! (`points_core::route`) and the workspace mutes (`points_core::wsmute`),
@@ -1632,7 +1632,7 @@ fn move_stream(d: &Shared, app: &str, to: Option<&str>) -> Reply {
 
 fn mute_workspace(d: &Shared, ws: Option<String>) -> Reply {
     let Some(ws) = ws.or_else(hypr::active_workspace) else {
-        return Reply::err("no workspace given, and Hyprland did not say which is focused");
+        return Reply::err("no workspace given, and the compositor did not say which is focused");
     };
     let mut st = d.lock();
     let on = !st.muted.contains(&ws);
