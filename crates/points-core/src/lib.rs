@@ -7,6 +7,7 @@ pub mod config;
 pub mod coupler;
 pub mod duck;
 pub mod graph;
+pub mod hardware;
 pub mod journal;
 pub mod model;
 pub mod paths;

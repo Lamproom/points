@@ -162,9 +162,23 @@ pub enum Request {
         app: String,
     },
     /// Mutes or unmutes a workspace's apps; `null` is the focused one.
+    /// `on`: `Some(true)` mutes idempotently, `Some(false)` unmutes, `None` toggles.
     MuteWorkspace {
         #[serde(default)]
         workspace: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<bool>,
+    },
+    /// Opens the Tier 5 full window ("Mixer & Patchbay").
+    Open {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<Session>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<String>,
+    },
+    /// Changes a hardware mixer control (Scarlett, Yeti X, or Arctis via Coupler).
+    Hardware {
+        action: crate::hardware::HardwareAction,
     },
     /// Stops the daemon, for `points restart`.
     Quit,
@@ -292,6 +306,11 @@ pub enum Event {
         view: Option<String>,
     },
     Hide,
+    /// Opens the Tier 5 Mixer & Patchbay window.
+    Open {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<String>,
+    },
     Osd {
         osd: Osd,
     },
@@ -396,6 +415,39 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&Event::Hide).unwrap(),
             r#"{"event":"hide"}"#
+        );
+        let mw: Request = serde_json::from_str(r#"{"cmd":"mute_workspace","workspace":"10"}"#).unwrap();
+        assert_eq!(
+            mw,
+            Request::MuteWorkspace {
+                workspace: Some("10".into()),
+                on: None
+            }
+        );
+        let mw_on: Request =
+            serde_json::from_str(r#"{"cmd":"mute_workspace","workspace":"10","on":true}"#).unwrap();
+        assert_eq!(
+            mw_on,
+            Request::MuteWorkspace {
+                workspace: Some("10".into()),
+                on: Some(true)
+            }
+        );
+        let open: Request = serde_json::from_str(r#"{"cmd":"open","view":"patchbay"}"#).unwrap();
+        assert_eq!(
+            open,
+            Request::Open {
+                session: None,
+                view: Some("patchbay".into())
+            }
+        );
+        let hw = serde_json::to_string(&Request::Hardware {
+            action: crate::hardware::HardwareAction::ScarlettPhantom { on: true },
+        })
+        .unwrap();
+        assert_eq!(
+            hw,
+            r#"{"cmd":"hardware","action":{"kind":"scarlett_phantom","on":true}}"#
         );
     }
 

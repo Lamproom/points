@@ -181,6 +181,9 @@ pub struct Snapshot {
     /// at 14:00: the mic is muted").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preflight: Option<String>,
+    /// Native ALSA hardware interfaces and Coupler-bridged Arctis tuning.
+    #[serde(default)]
+    pub hardware: crate::hardware::HardwareState,
 }
 
 impl Snapshot {
@@ -288,6 +291,8 @@ pub struct World<'a> {
     pub meeting: bool,
     /// The meeting Timetable says starts soon.
     pub upcoming: Option<&'a crate::preflight::Upcoming>,
+    /// Native ALSA hardware controls and Arctis state.
+    pub hardware: &'a crate::hardware::HardwareState,
 }
 
 /// Builds one device's [`Endpoint`] directly from the graph without walking
@@ -445,6 +450,7 @@ pub fn build(w: World) -> Snapshot {
         live: w.live,
         meeting: w.meeting,
         preflight,
+        hardware: w.hardware.clone(),
         nowhere,
         start_muted: w
             .stored
@@ -618,6 +624,7 @@ mod tests {
             live: true,
             meeting: false,
             upcoming: None,
+            hardware: &crate::hardware::HardwareState::default(),
         });
         let labels: Vec<&str> = s.outputs.iter().map(|e| e.label.as_str()).collect();
         assert_eq!(&labels[..3], &["Agents", "Arctis", "Desk"]);
