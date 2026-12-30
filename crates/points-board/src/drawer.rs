@@ -549,8 +549,7 @@ impl Board {
                 ("h l", "volume"),
                 ("m", "mute"),
                 ("d", "send to"),
-                ("o", "output"),
-                ("Esc", "close"),
+                ("Esc", ""),
             ],
             View::Devices => &[
                 ("j k", "move"),
@@ -696,7 +695,7 @@ impl Board {
             return;
         };
         let (status, chip) = match s.level {
-            Level::Quiet => (Status::Go, ""),
+            Level::Quiet => (Status::Frost, ""),
             Level::Muted => (Status::Idle, "muted"),
             Level::Amber => (
                 Status::Caution,
@@ -704,6 +703,8 @@ impl Board {
                     "muted"
                 } else if s.preflight.is_some() {
                     "meeting"
+                } else if s.config_error.is_some() {
+                    "config"
                 } else {
                     "nowhere"
                 },
@@ -719,8 +720,19 @@ impl Board {
         let standing = s
             .config_error
             .as_ref()
-            .map(|e| (format!("Config problem, using defaults: {e}"), Tone::Error))
+            .map(|e| {
+                (
+                    format!("Config problem, nothing is routed: {e}"),
+                    Tone::Error,
+                )
+            })
             .or_else(|| s.amber_reason().map(|r| (r, Tone::Info)));
+        // Why the lamp is amber, in amber.
+        set_class(
+            self.notice.widget(),
+            "caution",
+            s.level == Level::Amber && s.config_error.is_none(),
+        );
         self.notice
             .set_standing(standing.as_ref().map(|(t, tone)| (t.as_str(), *tone)));
         match self.view.get() {
@@ -824,13 +836,17 @@ impl Board {
                     m.app
                 ),
             );
+            // The daemon says when it is on it, and when it gave up.
+            if m.clearing {
+                btn.set_sensitive(false);
+                btn.set_label("clearing");
+            }
             let (cmd, app) = (self.cmd.clone(), m.app.clone());
-            btn.connect_clicked(move |b| {
-                b.set_sensitive(false);
-                b.set_label("clearing");
+            btn.connect_clicked(move |_| {
                 cmd.send(Request::Unmute { app: app.clone() });
             });
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            row.add_css_class("tile");
             row.add_css_class("card");
             row.add_css_class("stored");
             row.append(&label("\u{f075f}", &["row-icon"]));
@@ -873,6 +889,7 @@ impl Board {
         scale.set_hexpand(true);
         scale.update_property(&[gtk::accessible::Property::Label(&format!("{name} volume"))]);
         let root = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        root.add_css_class("tile");
         root.add_css_class("card");
         root.add_css_class("mix");
         if app {
@@ -1314,6 +1331,7 @@ impl Board {
         row.append(&status);
         let button = gtk::Button::new();
         button.set_child(Some(&row));
+        button.add_css_class("tile");
         button.add_css_class("device");
         button.set_focus_on_click(false);
         describe(
@@ -1355,7 +1373,7 @@ impl Board {
             ));
             return;
         }
-        for l in s.log.iter().rev().take(80) {
+        for l in s.log.iter().rev().take(journal::SHOWN) {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             row.add_css_class("logline");
             row.append(&label(&journal::clock(l.at), &["dim", "log-time"]));

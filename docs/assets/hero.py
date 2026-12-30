@@ -166,7 +166,7 @@ def mix_row(name: str, icon: str, aside: str, volume: int, muted: bool, app: boo
         kit.Button(kit.Label("unmute" if muted else "mute"), ["flat-chip"] + (["active"] if muted else []),
                    valign="center"),
     ], 8)
-    cls = ["card", "mix"] + (["app"] if app else []) + (["muted"] if muted else []) + (["held"] if held else []) + \
+    cls = ["tile", "card", "mix"] + (["app"] if app else []) + (["muted"] if muted else []) + (["held"] if held else []) + \
         (["selected"] if selected else [])
     return Card([top, Scale(volume)], cls, held, spot=spot)
 
@@ -200,7 +200,7 @@ def device_button(e: Device, spot: str, selected=False) -> kit.Button:
         (["muted"] if e.muted else []) + [f"{e.volume}%"]
     row = kit.HBox([kit.Label(e.icon, "row-icon"), kit.VBox(words, 1, hexpand=True),
                     kit.Label(" \u00b7 ".join(state), "dim row-value")], 10)
-    cls = ["device"] + (["active"] if e.default else []) + (["off"] if e.off or e.silent else []) + \
+    cls = ["tile", "device"] + (["active"] if e.default else []) + (["off"] if e.off or e.silent else []) + \
         (["selected"] if selected else [])
     return kit.Button(row, cls, spot=spot)
 
@@ -215,14 +215,14 @@ def devices(d: Desk) -> list:
 
 
 HINTS = {
-    "Mixer": [("j k", "move"), ("h l", "volume"), ("m", "mute"), ("o", "output"), ("Esc", "close")],
+    "Mixer": [("j k", "move"), ("h l", "volume"), ("m", "mute"), ("d", "send to"), ("Esc", "")],
     "Devices": [("j k", "move"), ("\u21b5", "use it"), ("o", "next output"), ("Esc", "close")],
 }
 
 
 def panel(d: Desk) -> kit.Drawn:
     out = next(o for o in d.outputs if o.default)
-    header = kit.header("POINTS", sub=f"{out.label} \u00b7 {out.volume}%", status="go")
+    header = kit.header("POINTS", sub=f"{out.label} \u00b7 {out.volume}%", status="frost")
     page = kit.VBox(mixer(d) if d.view == "Mixer" else devices(d), 8, "page")
     body = [header, kit.tabs(["Mixer", "Devices", "Log"], d.view), page, kit.footer(HINTS[d.view])]
     return kit.Panel(LOOK, "points", DRAWER_W, body, spacing=10).draw()

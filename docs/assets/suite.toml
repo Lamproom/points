@@ -10,7 +10,7 @@ module = "custom/points"
 # "Points for <purpose>" in the README's list of the suite.
 purpose = "where sound goes"
 # The "In the bar" cell of the suite table.
-lamp = "Inline volume fader with the active device name, amber when muted or sound goes nowhere"
+lamp = "Inline volume fader with the active device name, dim while muted, amber when sound goes nowhere"
 # Scripts and programs it replaced. dot-files' build fails if a doc still
 # mentions one outside a sentence that says it was replaced.
 retired = [
@@ -19,7 +19,7 @@ retired = [
   "audio-switch.sh",
   "swayosd",
 ]
-# Where it builds and is checked today: the pre-push hook and CI hold it to
+# Where it builds and is checked today: the pre-push hook holds it to
 # this list. Points steers PipeWire and WirePlumber, which are Linux's.
 platforms = ["linux"]
 planned = []

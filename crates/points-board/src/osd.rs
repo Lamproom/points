@@ -24,6 +24,8 @@ pub struct Osd {
     meter: gtk::LevelBar,
     note: gtk::Label,
     timer: RefCell<Option<glib::SourceId>>,
+    /// The font setting, which bar-anchor gives the drawer only.
+    font: gtk::CssProvider,
     cfg: RefCell<Config>,
 }
 
@@ -62,6 +64,12 @@ impl Osd {
         root.append(&meter);
         root.append(&note);
         window.set_child(Some(&root));
+        let font = gtk::CssProvider::new();
+        gtk::style_context_add_provider_for_display(
+            &gtk::prelude::WidgetExt::display(&window),
+            &font,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 3,
+        );
         let o = Rc::new(Osd {
             window,
             root,
@@ -71,6 +79,7 @@ impl Osd {
             meter,
             note,
             timer: RefCell::new(None),
+            font,
             cfg: RefCell::new(cfg.clone()),
         });
         o.set_config(cfg);
@@ -85,6 +94,20 @@ impl Osd {
             self.window
                 .set_margin(if top { Edge::Top } else { Edge::Bottom }, cfg.osd.margin);
         }
+        let family = cfg
+            .theme
+            .font
+            .as_deref()
+            .unwrap_or("")
+            .replace(['"', '\\'], "");
+        self.font.load_from_string(&if family.trim().is_empty() {
+            String::new()
+        } else {
+            format!(
+                "window.osd-window {{ font-family: \"{}\", monospace; }}",
+                family.trim()
+            )
+        });
         *self.cfg.borrow_mut() = cfg.clone();
     }
 

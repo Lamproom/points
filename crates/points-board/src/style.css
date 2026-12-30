@@ -7,16 +7,13 @@
 .page { padding-bottom: 2px; }
 .section { font-weight: bold; margin-top: 4px; }
 
-/* ---- mixer rows ---- */
-.card {
-  background: @ba_tile;
-  border: 1px solid transparent;
-  border-radius: 11px;
-  padding: 8px 10px 4px 10px;
-}
-.card.selected { border-color: @ba_accent; }
+/* Why the lamp is amber. */
+.notice.caution:not(.error) { color: @ba_caution; }
+
+/* ---- mixer rows: bar-anchor's .tile ---- */
+.card { padding: 8px 10px 4px 10px; }
 .card.muted .row-value { color: @ba_dim; }
-.card.off { background: alpha(@ba_caution, 0.06); border-color: alpha(@ba_caution, 0.22); }
+.card.off:not(.selected) { background: alpha(@ba_caution, 0.06); border-color: alpha(@ba_caution, 0.22); }
 .card.off .row-aside { color: @ba_caution; }
 /* Muted by a workspace rule: striped, the way the agents' games look. */
 .card.held {
@@ -67,21 +64,12 @@ button.flat-chip {
 button.flat-chip:hover { color: @ba_fg; background: @ba_tile_hover; }
 button.flat-chip.active { border-color: @ba_caution; color: @ba_caution; }
 
-/* ---- devices ---- */
-button.device {
-  background: @ba_tile;
-  border: 1px solid transparent;
-  border-radius: 11px;
-  box-shadow: none;
-  color: @ba_fg;
-  padding: 7px 10px;
-  min-height: 0;
-}
-button.device:hover { background: @ba_tile_hover; }
-button.device.active { border-color: @ba_accent; }
+/* ---- devices: tiles too ---- */
+button.device { color: @ba_fg; padding: 7px 10px; min-height: 0; }
+button.device:not(.selected) { box-shadow: none; }
+button.device.active:not(.selected) { border-color: alpha(@ba_accent, 0.45); }
 button.device.active .row-name { color: @ba_accent; }
 button.device.off .row-icon { color: @ba_dim; }
-button.device.selected { border-color: @ba_bright; }
 
 /* ---- log ---- */
 .logline { font-size: 11.5px; }
@@ -112,11 +100,13 @@ window.osd-window { background: transparent; }
 /* ---- bar-anchor v0.7.0 scale presets (drawer only) ---- */
 window.drawer.scale-comfort .row-icon { font-size: 17px; }
 window.drawer.scale-comfort .row-aside,
+window.drawer.scale-comfort menubutton.device-chip > button,
 window.drawer.scale-comfort button.flat-chip { font-size: 12.5px; }
 window.drawer.scale-comfort .logline { font-size: 13px; }
 
 window.drawer.scale-large .row-icon { font-size: 19px; }
 window.drawer.scale-large .row-aside,
+window.drawer.scale-large menubutton.device-chip > button,
 window.drawer.scale-large button.flat-chip { font-size: 13.5px; }
 window.drawer.scale-large .logline { font-size: 14.5px; }
 
