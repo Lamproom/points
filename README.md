@@ -79,7 +79,7 @@ replaces all four.
 - **A route log that says why.** Every change of output, input or mute is
   written down with its reason; `points why` prints the last ones.
 
-## What's in the drawer
+## What's in the drawer and window
 
 A click on the lamp opens the drawer out of it, with the same look and keys
 as every other drawer in the suite. **Mixer** has the output and the mic
@@ -87,6 +87,15 @@ with their sliders, then every app playing or recording with its workspace
 and where it plays. **Devices** lists every output and input, the one in use
 lit; a click makes another the default. **Log** is the route log, newest
 first.
+
+Click **Open** in the drawer header (or press <kbd>O</kbd>, or run
+`points open`) for the full **Mixer & Patchbay** window: **Mixer** combines
+master buses, per-app streams, workspace-10 `agents_mute`, and hardware
+controls side by side; **Patchbay** draws live input-to-app-to-output routes;
+**Hardware** exposes Focusrite Scarlett (48V phantom power, Air, Line/Inst,
+Direct Monitor, monitor/output mix, and Safe mode where the driver provides
+it), Logitech Yeti X (hardware mute and gain), and Arctis Nova Pro tuning
+bridged from Coupler; **Route History** filters `points why` by event kind.
 
 <kbd>j</kbd>/<kbd>k</kbd> move, <kbd>h</kbd>/<kbd>l</kbd> turn the selected
 row down or up, <kbd>m</kbd> mutes it, <kbd>o</kbd> switches to the next
@@ -98,11 +107,13 @@ or <kbd>1</kbd>-<kbd>3</kbd> switch tabs and <kbd>Esc</kbd> closes.
 ```
 points toggle [--center] [--view V]  open or close the drawer (V: mixer, devices, log)
 points show [--center] [--view V] | hide
+points open [--view V]            open Mixer & Patchbay (V: mixer, patchbay, hardware, log)
 points vol [up|down|+N|-N|N] [--input] [--quiet]   change a volume, with the pop-up
 points mute [on|off|toggle] [--input] [--quiet]    mute the output or the mic
 points pick [NAME] [--input]      make a device the default by any part of its name
 points next [--input]             switch to the next device that is on
-points mute-workspace [WS]        mute or unmute a workspace's apps (the focused one)
+points mute-workspace [WS] [on|off]  mute, unmute, or toggle a workspace's apps (the focused one)
+points hw [scarlett|yeti|arctis] ... [--json]  inspect or set Scarlett, Yeti X, or Arctis controls
 points move APP [DEVICE|default]  send one app to another output (or input), remembered for its next stream
 points listen [on|off] [APP]      play held apps (a muted workspace's) on the real output while held: bind on to a key's press and off to its release
 points rules [test]               the [[rule]]s; test replays them against what plays now and the apps in the log

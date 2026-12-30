@@ -40,10 +40,19 @@ lock.
 - **The headset**: Coupler's socket (see below). Only devices with
   `present = "headset"` need it; with none configured the thread does
   nothing.
+- **Hardware audio interfaces**: Focusrite Scarlett (Solo, 2i2, 4i4 4th Gen)
+  and Logitech Yeti X are discovered from `/sys/class/sound` (or
+  `POINTS_SOUND_SYSFS` in tests). A dedicated watcher subscribes to ALSA
+  control change events via `SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS` on
+  `/dev/snd/controlC*` and hotplug events on `/dev/snd` via inotify, with
+  zero polling. Changes run via `amixer -c <card> cset` off the lock and
+  re-read card state to confirm; Arctis sidetone and EQ forward to Coupler's
+  socket.
 
-PipeWire and the compositor are never polled. The timers are the fallback
-probe (while Coupler is away) and connecting again to a sibling that is
-away: Logbook and Timetable every 10 seconds, 30 while there is no socket.
+PipeWire, the compositor, and ALSA hardware controls are never polled. The
+timers are the fallback probe (while Coupler is away) and connecting again to
+a sibling that is away: Logbook and Timetable every 10 seconds, 30 while there
+is no socket.
 
 ## What happens off the lock
 
@@ -314,10 +323,10 @@ Lamproom daemons.
 
 Requests (`cmd`): `ping`, `snapshot`, `subscribe` (`kind`: `bar` or
 `board`), `toggle` and `show` (`anchor`, `session`, `view`), `hide`,
-`presence` (`open`), `volume` (`target`, `change`, `osd`), `mute` (`target`, `on`, `osd`),
-`pick` (`input`, `name`), `cycle` (`input`), `move` (`app`, `to`),
-`listen` (`app`, `on`), `unmute` (`app`), `mute_workspace` (`workspace`),
-`quit`.
+`open` (`session`, `view`), `presence` (`open`), `volume` (`target`,
+`change`, `osd`), `mute` (`target`, `on`, `osd`), `pick` (`input`, `name`),
+`cycle` (`input`), `move` (`app`, `to`), `listen` (`app`, `on`), `unmute`
+(`app`), `mute_workspace` (`workspace`, `on`), `hardware` (`action`), `quit`.
 
 A `target` is `{"kind": "output"}`, `{"kind": "input"}` or
 `{"kind": "node", "id": N}`; a `change` is `{"kind": "step", "by": 5}` or
@@ -326,8 +335,8 @@ A `target` is `{"kind": "output"}`, `{"kind": "input"}` or
 Replies: `{"ok": true}` with `said`, `snapshot`, `version` or `stale` as
 the request needs, or `{"ok": false, "error": "..."}`.
 
-Board events (`event`): `snapshot`, `show`, `toggle`, `hide`, `osd`
-(`icon`, `title`, `value`, `muted`, `note`), `quit`.
+Board events (`event`): `snapshot`, `show`, `toggle`, `hide`, `open`
+(`view`), `osd` (`icon`, `title`, `value`, `muted`, `note`), `quit`.
 
 ## The bar line
 
