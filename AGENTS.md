@@ -15,8 +15,9 @@ for whatever you change.
   processes, no UI. A new rule about when sound moves belongs in
   `route.rs` with a test.
 - `points`: the daemon (`daemon.rs`: threads and the socket around the
-  rules), `pw.rs` (the `pw-dump` child and `wpctl`), `hypr.rs` (Hyprland's
-  sockets), `presence.rs` (Coupler and the fallback probe), the CLI and the
+  rules), `pw.rs` (the `pw-dump` child and `wpctl`), `hypr.rs` (Hyprland's, sway's
+  and niri's events), `presence.rs` (Coupler's socket and the fallback
+  probe), `peers.rs` (Logbook and Timetable), the CLI and the
   waybar module (one binary, `points`).
 - `points-board`: the GTK4 layer-shell drawer (`drawer.rs`) and the volume
   pop-up (`osd.rs`). The drawer window, its placement next to the bar and
@@ -29,11 +30,12 @@ Run cargo under `lowprio` on this desktop, one build at a time:
 `lowprio cargo test --workspace --locked` and
 `lowprio cargo clippy --workspace --all-targets -- -D warnings`.
 `crates/points/tests/daemon.rs` runs the real daemon and CLI against shell
-stand-ins for `pw-dump`, `wpctl` and `coupler`, so the tests never touch the
-desktop's audio. CI runs all of them plus `cargo deny check` (`deny.toml`).
-Releases go through bar-anchor's shared release workflow: a `build: X.Y.Z`
-commit (the workspace version and the lock) with notes in
-`docs/releases/X.Y.Z.md`, written for users, then the tag `vX.Y.Z`.
+stand-ins for `pw-dump` and `wpctl` and a fake Coupler socket, so the tests
+never touch the desktop's audio. The pre-push hook runs all of them plus
+`cargo deny check` (`deny.toml`); there is no CI. A release is a
+`build: X.Y.Z` commit (the workspace version and the lock) with notes in
+`docs/releases/X.Y.Z.md`, written for users, then `lamproom-release`
+(bar-anchor's `tools/release.sh`).
 `.githooks/pre-push` is a verbatim copy of bar-anchor's `tools/pre-push`:
 change it there and copy it back. Turn it on once per clone with
 `git config core.hooksPath .githooks`.
@@ -64,11 +66,13 @@ directories with `POINTS_CONFIG_DIR`, `POINTS_STATE_DIR` and
 - A `silent` device is never a fallback.
 - Never touch a mute the user set. A mute Points sets is in the ledger, and
   only those are lifted.
-- Nothing polls PipeWire or Hyprland. The fallback presence probe is the
-  only timer, runs only while Coupler is away, and never more often than
-  every 10 seconds.
-- Nothing may stall the lock: `wpctl` runs on the worker thread, never
-  under the lock, and every child process has a deadline.
+- Nothing polls PipeWire or the compositor. The fallback presence probe
+  runs only while Coupler is away, and never more often than every 10
+  seconds.
+- Nothing may stall the lock: `wpctl` runs on the worker thread and files
+  are written on the disk thread, never under the lock, and every child
+  process has a deadline.
+- Never say a mute or a switch is done before `wpctl` succeeded.
 - No track titles or covers anywhere; that is Tannoy's.
 
 ## When behavior changes
@@ -95,13 +99,8 @@ WirePlumber are Linux's; there is no port planned.
 ## The installed copy
 
 This desk runs the released package, `lamproom-points-bin` from
-[Lamproom/pkgbuilds](https://github.com/Lamproom/pkgbuilds), in `/usr/bin`. After a
-release is published:
-
-```sh
-gh workflow run update.yml -R Lamproom/pkgbuilds   # or wait up to two hours
-paru -Sy --pkgbuilds && paru -S lamproom-points-bin
-```
+[Lamproom/pkgbuilds](https://github.com/Lamproom/pkgbuilds), in `/usr/bin`.
+`lamproom-release` publishes, updates the package and installs it here.
 
 Never copy a build into `~/.local/bin`: a shell would find that one and the
 bar the other. Test a build from `target/`, isolated as above.
