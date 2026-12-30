@@ -296,7 +296,12 @@ impl StudioWindow {
         }
     }
 
-    pub fn shoot(self: &Rc<Self>, view: StudioView, out: std::path::PathBuf, app: gtk::Application) {
+    pub fn shoot(
+        self: &Rc<Self>,
+        view: StudioView,
+        out: std::path::PathBuf,
+        app: gtk::Application,
+    ) {
         self.shooting.set(true);
         self.view.set(view);
         self.update_tab_chrome();
@@ -387,14 +392,26 @@ impl StudioWindow {
             Level::Offline => (Status::Stop, "offline".into()),
         };
         self.status_chip.set_text(&label);
-        for cls in ["k-go", "k-frost", "k-caution", "k-burn", "k-stop", "k-violet", "k-idle"] {
+        for cls in [
+            "k-go",
+            "k-frost",
+            "k-caution",
+            "k-burn",
+            "k-stop",
+            "k-violet",
+            "k-idle",
+        ] {
             self.status_chip.remove_css_class(cls);
         }
-        self.status_chip.add_css_class(kit::tone_class(Some(status)));
+        self.status_chip
+            .add_css_class(kit::tone_class(Some(status)));
 
         let ws10_muted = s.muted_workspaces.iter().any(|w| w == "10");
-        self.agents_btn
-            .set_label(if ws10_muted { "Agents ws 10: muted" } else { "Agents ws 10: live" });
+        self.agents_btn.set_label(if ws10_muted {
+            "Agents ws 10: muted"
+        } else {
+            "Agents ws 10: live"
+        });
         set_class(&self.agents_btn, "active", ws10_muted);
 
         let sig = format!(
@@ -487,12 +504,7 @@ impl StudioWindow {
         self.body.append(&grid);
     }
 
-    fn endpoint_card(
-        self: &Rc<Self>,
-        e: &Endpoint,
-        input: bool,
-        all: &[Endpoint],
-    ) -> gtk::Box {
+    fn endpoint_card(self: &Rc<Self>, e: &Endpoint, input: bool, all: &[Endpoint]) -> gtk::Box {
         let tone = if e.silent || e.present == Some(false) || e.asleep {
             Some(Status::Caution)
         } else if e.muted {
@@ -547,7 +559,11 @@ impl StudioWindow {
         controls.append(&mute);
 
         let picker = gtk::MenuButton::new();
-        picker.set_label(if input { "Switch input" } else { "Switch output" });
+        picker.set_label(if input {
+            "Switch input"
+        } else {
+            "Switch output"
+        });
         picker.add_css_class("flat-chip");
         let pop = gtk::Popover::new();
         pop.add_css_class("devices-menu");
@@ -595,11 +611,12 @@ impl StudioWindow {
                 Emphasis::Quiet
             },
         );
-        let right = kit::badge(
-            if ws10_muted { "MUTED" } else { "LIVE" },
+        let right = kit::badge(if ws10_muted { "MUTED" } else { "LIVE" }, tone);
+        card.append(&kit::heading(
+            "AGENTS SINK (WS 10)",
+            Some(right.upcast_ref()),
             tone,
-        );
-        card.append(&kit::heading("AGENTS SINK (WS 10)", Some(right.upcast_ref()), tone));
+        ));
         let (sw_row, sw_handle) = kit::switch_row(
             "ws10-mute",
             "Hold ws 10",
@@ -864,12 +881,7 @@ impl StudioWindow {
             } else {
                 format!("{}%", e.percent().unwrap_or(0))
             };
-            let node = kit::flow_node(
-                &e.label,
-                &sub,
-                tone,
-                e.silent || e.present == Some(false),
-            );
+            let node = kit::flow_node(&e.label, &sub, tone, e.silent || e.present == Some(false));
             let click = gtk::GestureClick::new();
             let (cmd, id) = (self.cmd.clone(), e.id);
             click.connect_released(move |_, _, _, _| {
@@ -961,7 +973,10 @@ impl StudioWindow {
         } else {
             let empty = kit::card(None, Emphasis::Quiet);
             empty.append(&kit::heading("FOCUSRITE SCARLETT", None, None));
-            empty.append(&kit::label("No Scarlett USB interface detected.", &["k-meta"]));
+            empty.append(&kit::label(
+                "No Scarlett USB interface detected.",
+                &["k-meta"],
+            ));
             left.append(&empty);
         }
 
@@ -1083,11 +1098,7 @@ impl StudioWindow {
                 .enumerate()
                 .map(|(i, s)| (i, s.as_str()))
                 .collect();
-            let active = sc
-                .inst_options
-                .iter()
-                .position(|o| o == inst)
-                .unwrap_or(0);
+            let active = sc.inst_options.iter().position(|o| o == inst).unwrap_or(0);
             let opts = sc.inst_options.clone();
             let cmd = self.cmd.clone();
             let seg = kit::segmented(&items, active, move |idx| {
@@ -1230,9 +1241,7 @@ impl StudioWindow {
         });
         card.append(&slider);
 
-        if !compact
-            && let Some(hp) = yt.headphone_percent
-        {
+        if !compact && let Some(hp) = yt.headphone_percent {
             let state = match yt.headphone_muted {
                 Some(true) => "muted",
                 _ => "live",
@@ -1285,11 +1294,8 @@ impl StudioWindow {
             card.append(&s);
 
             card.append(&kit::section_kicker("EQ PRESET"));
-            let items: Vec<(usize, &str)> = EQ_LABELS
-                .iter()
-                .enumerate()
-                .map(|(i, s)| (i, *s))
-                .collect();
+            let items: Vec<(usize, &str)> =
+                EQ_LABELS.iter().enumerate().map(|(i, s)| (i, *s)).collect();
             let active = ar.eq.unwrap_or(0).min(3) as usize;
             let cmd = self.cmd.clone();
             let seg = kit::segmented(&items, active, move |idx| {
@@ -1347,7 +1353,9 @@ impl StudioWindow {
             }
         }
         if shown == 0 {
-            well.append(&widgets::empty("No route history entries match this filter."));
+            well.append(&widgets::empty(
+                "No route history entries match this filter.",
+            ));
         }
         self.body.append(&well);
     }

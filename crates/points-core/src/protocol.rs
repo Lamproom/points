@@ -416,7 +416,8 @@ mod tests {
             serde_json::to_string(&Event::Hide).unwrap(),
             r#"{"event":"hide"}"#
         );
-        let mw: Request = serde_json::from_str(r#"{"cmd":"mute_workspace","workspace":"10"}"#).unwrap();
+        let mw: Request =
+            serde_json::from_str(r#"{"cmd":"mute_workspace","workspace":"10"}"#).unwrap();
         assert_eq!(
             mw,
             Request::MuteWorkspace {

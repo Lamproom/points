@@ -437,10 +437,9 @@ pub fn parse_yeti(card: u32, name: &str, contents: &str) -> YetiState {
 pub fn normalize_air_mode<'a>(input: &str, options: &'a [String]) -> Result<&'a str, String> {
     let q = input.trim().to_ascii_lowercase().replace("  ", " ");
     let compact = q.replace([' ', '+'], "");
-    if let Some(hit) = options
-        .iter()
-        .find(|opt| opt.to_ascii_lowercase() == q || opt.to_ascii_lowercase().replace([' ', '+'], "") == compact)
-    {
+    if let Some(hit) = options.iter().find(|opt| {
+        opt.to_ascii_lowercase() == q || opt.to_ascii_lowercase().replace([' ', '+'], "") == compact
+    }) {
         return Ok(hit.as_str());
     }
     let want = match compact.as_str() {
@@ -479,12 +478,7 @@ pub fn normalize_inst_mode<'a>(input: &str, options: &'a [String]) -> Result<&'a
             l == q || (q == "instrument" && l == "inst")
         })
         .map(String::as_str)
-        .ok_or_else(|| {
-            format!(
-                "input level `{input}` is not one of {}",
-                options.join(", ")
-            )
-        })
+        .ok_or_else(|| format!("input level `{input}` is not one of {}", options.join(", ")))
 }
 
 /// Formats `on`/`off`/`true`/`false`/`toggle` flags for CLI hardware helpers.
@@ -595,7 +589,10 @@ numid=6,iface=MIXER,name='Mic Capture Volume'
         assert_eq!(sc.firmware, Some(2417));
         assert!(sc.sync_locked);
         assert!(sc.phantom_48v);
-        assert_eq!(sc.phantom_control.as_deref(), Some("Line In 2 Phantom Power Capture Switch"));
+        assert_eq!(
+            sc.phantom_control.as_deref(),
+            Some("Line In 2 Phantom Power Capture Switch")
+        );
         assert_eq!(sc.air, "Presence");
         assert_eq!(sc.air_options, vec!["Off", "Presence", "Presence + Drive"]);
         // Solo 4th Gen does not expose Safe mode in the kernel driver.
@@ -655,7 +652,10 @@ numid=6,iface=MIXER,name='Mic Capture Volume'
         assert!(normalize_air_mode("turbo", &air_opts).is_err());
 
         let inst_opts = vec!["Line".to_string(), "Inst".to_string()];
-        assert_eq!(normalize_inst_mode("instrument", &inst_opts).unwrap(), "Inst");
+        assert_eq!(
+            normalize_inst_mode("instrument", &inst_opts).unwrap(),
+            "Inst"
+        );
         assert_eq!(normalize_inst_mode("line", &inst_opts).unwrap(), "Line");
         assert!(normalize_inst_mode("mic", &inst_opts).is_err());
 

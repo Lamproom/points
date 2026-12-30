@@ -879,10 +879,7 @@ fn doctor(json: bool) -> Result<i32> {
         let (sc, yt) = crate::hardware::read_all_alsa(&cards);
         match sc {
             Some(s) => {
-                let fw = s
-                    .firmware
-                    .map(|f| format!(" (fw {f})"))
-                    .unwrap_or_default();
+                let fw = s.firmware.map(|f| format!(" (fw {f})")).unwrap_or_default();
                 checks.push((
                     "scarlett",
                     "ok",
@@ -1153,7 +1150,11 @@ fn hw(args: &[String]) -> Result<i32> {
                 .map(|f| format!(" (fw {f})"))
                 .unwrap_or_default();
             writeln!(out, "{}{fw} [card {}]", sc.name, sc.card)?;
-            writeln!(out, "  48V phantom     {}", if sc.phantom_48v { "on" } else { "off" })?;
+            writeln!(
+                out,
+                "  48V phantom     {}",
+                if sc.phantom_48v { "on" } else { "off" }
+            )?;
             writeln!(out, "  air             {}", sc.air)?;
             if let Some(safe) = sc.safe_mode {
                 writeln!(out, "  safe            {}", if safe { "on" } else { "off" })?;
@@ -1175,7 +1176,11 @@ fn hw(args: &[String]) -> Result<i32> {
         }
         if let Some(y) = &s.hardware.yeti {
             writeln!(out, "{} [card {}]", y.name, y.card)?;
-            writeln!(out, "  mic             {}", if y.muted { "muted" } else { "live" })?;
+            writeln!(
+                out,
+                "  mic             {}",
+                if y.muted { "muted" } else { "live" }
+            )?;
             let db = y
                 .gain_db
                 .map(|d| format!(" ({d:.0} dB)"))

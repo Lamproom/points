@@ -87,10 +87,10 @@ pub fn main() -> glib::ExitCode {
                 osd_weak.upgrade().is_none_or(|o| !o.is_visible())
                     && studio_weak.upgrade().is_none_or(|s| !s.is_open())
             });
-        let win_view = args
-            .iter()
-            .position(|a| a == "--window")
-            .map(|i| args.get(i + 1).and_then(|v| crate::studio::StudioView::parse(v)));
+        let win_view = args.iter().position(|a| a == "--window").map(|i| {
+            args.get(i + 1)
+                .and_then(|v| crate::studio::StudioView::parse(v))
+        });
         if let Some(view) = win_view {
             board.open_studio(view);
         }

@@ -101,7 +101,8 @@ fn discover_in(dir: &Path, proc_cards: &str) -> Vec<SoundCard> {
                 format!("card{num}")
             }
         });
-        let kind = if usbid.starts_with("1235:") || label.to_ascii_lowercase().contains("scarlett") {
+        let kind = if usbid.starts_with("1235:") || label.to_ascii_lowercase().contains("scarlett")
+        {
             Some(CardKind::Scarlett)
         } else if usbid == "046d:0aaf" || label.to_ascii_lowercase().contains("yeti x") {
             Some(CardKind::Yeti)
@@ -169,7 +170,11 @@ fn run_amixer(args: &[String]) -> Result<String, String> {
         Ok(Some(status)) => {
             let err = err_reader.join().unwrap_or_default();
             let _ = out_reader.join();
-            Err(format!("amixer {} failed ({status}): {}", args.join(" "), err.trim()))
+            Err(format!(
+                "amixer {} failed ({status}): {}",
+                args.join(" "),
+                err.trim()
+            ))
         }
         _ => {
             let _ = child.kill();
@@ -231,7 +236,10 @@ pub fn fetch_arctis() -> Option<ArctisState> {
     })?;
     let tuning = d.get("tuning");
     Some(ArctisState {
-        connected: d.get("connected").and_then(|v| v.as_bool()).unwrap_or(false),
+        connected: d
+            .get("connected")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
         battery_percent: d
             .get("battery_percent")
             .and_then(|v| v.as_u64())
@@ -451,7 +459,13 @@ fn open_ctl_fd(card: u32) -> Option<OwnedFd> {
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     let mut subscribe: libc::c_int = 1;
     // SAFETY: ioctl subscribes to ALSA control change notifications on this control fd.
-    let rc = unsafe { libc::ioctl(fd.as_raw_fd(), SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS, &mut subscribe) };
+    let rc = unsafe {
+        libc::ioctl(
+            fd.as_raw_fd(),
+            SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS,
+            &mut subscribe,
+        )
+    };
     if rc < 0 {
         return None;
     }

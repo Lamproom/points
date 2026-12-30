@@ -320,9 +320,7 @@ pub fn watch(mut changed: impl FnMut()) -> ! {
             }
             Compositor::Sway => bar_anchor::sway::socket().map(|s| (Compositor::Sway, s)),
             Compositor::Niri => bar_anchor::niri::socket().map(|s| (Compositor::Niri, s)),
-            Compositor::Roadbed => {
-                bar_anchor::roadbed::socket().map(|s| (Compositor::Roadbed, s))
-            }
+            Compositor::Roadbed => bar_anchor::roadbed::socket().map(|s| (Compositor::Roadbed, s)),
         },
         INITIAL_BACKOFF,
         MAX_BACKOFF,

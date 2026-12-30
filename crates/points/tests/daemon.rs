@@ -930,7 +930,10 @@ fi"#,
     // Idempotent mute-workspace 10 on -> stays muted; off -> unmuted.
     let m1 = hw_run(&["mute-workspace", "10", "on"]);
     let m2 = hw_run(&["mute-workspace", "10", "on"]);
-    assert!(m1.contains("is muted") && m2.contains("is muted"), "{m1} / {m2}");
+    assert!(
+        m1.contains("is muted") && m2.contains("is muted"),
+        "{m1} / {m2}"
+    );
     let m3 = hw_run(&["mute-workspace", "10", "off"]);
     assert!(m3.contains("plays sound again"), "{m3}");
 }
