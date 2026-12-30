@@ -28,8 +28,8 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "bar-anchor"
-version = "0.10.1"
-source = "git+https://github.com/Lamproom/bar-anchor?tag=v0.10.1#7b0ed978e4494e3620e3e5dfe8a44aa580a906b3"
+version = "0.13.1"
+source = "git+https://github.com/Lamproom/bar-anchor?tag=v0.13.1#4ac71ccd92dc0ea8c1dbdb0c74a89fb324b5e945"
 dependencies = [
  "anyhow",
  "async-channel",
