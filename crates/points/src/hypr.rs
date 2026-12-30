@@ -290,7 +290,9 @@ fn watch_loop(
         let res = match resolve() {
             Some((Compositor::Hyprland, sock)) => Some(watch_hypr_at(&sock, changed)),
             Some((Compositor::Sway, sock)) => Some(watch_sway_at(&sock, changed)),
-            Some((Compositor::Niri, sock)) => Some(watch_niri_at(&sock, changed)),
+            Some((Compositor::Niri | Compositor::Roadbed, sock)) => {
+                Some(watch_niri_at(&sock, changed))
+            }
             None => None,
         };
         if should_stop() {
@@ -318,6 +320,9 @@ pub fn watch(mut changed: impl FnMut()) -> ! {
             }
             Compositor::Sway => bar_anchor::sway::socket().map(|s| (Compositor::Sway, s)),
             Compositor::Niri => bar_anchor::niri::socket().map(|s| (Compositor::Niri, s)),
+            Compositor::Roadbed => {
+                bar_anchor::roadbed::socket().map(|s| (Compositor::Roadbed, s))
+            }
         },
         INITIAL_BACKOFF,
         MAX_BACKOFF,

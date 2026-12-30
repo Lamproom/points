@@ -6,6 +6,8 @@ _points() {
         'toggle:open or close the drawer from the clicked lamp'
         'show:open the drawer'
         'hide:close the drawer'
+        'open:open the full Mixer & Patchbay window'
+        'hw:hardware interface status and controls (Scarlett, Yeti X, Arctis)'
         'vol:change the output or input volume'
         'mute:mute the output or the mic'
         'pick:make a device the default'
@@ -31,6 +33,8 @@ _points() {
     fi
     case $words[2] in
         toggle|show) _arguments '--center[open at the middle of the bar]' '--view[the view]:view:(mixer devices log)' '--tab[the view]:view:(mixer devices log)' ;;
+        open) _arguments '--view[the view]:view:(mixer patchbay hardware log)' '--tab[the view]:view:(mixer patchbay hardware log)' ;;
+        hw|hardware) _arguments '--json[JSON output]' '1:device:(scarlett yeti arctis)' ;;
         vol) _arguments '--input[the mic]' '--quiet[no pop-up]' '1:change:(up down +5 -5)' ;;
         mute) _arguments '--input[the mic]' '--quiet[no pop-up]' '1:state:(on off toggle)' ;;
         pick|next) _arguments '--input[the mic]' ;;

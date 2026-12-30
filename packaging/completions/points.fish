@@ -1,9 +1,12 @@
 # fish completion for points
-set -l cmds toggle show hide vol mute pick next mute-workspace move listen rules muted unmute probe ls why status doctor bar daemon restart
+set -l cmds toggle show hide open hw hardware vol mute pick next mute-workspace move listen rules muted unmute probe ls why status doctor bar daemon restart
 complete -c points -f
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a toggle -d 'open or close the drawer'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a show -d 'open the drawer'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a hide -d 'close the drawer'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a open -d 'open the Mixer & Patchbay window'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a hw -d 'hardware interface controls'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a hardware -d 'hardware interface controls'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a vol -d 'change the volume'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a mute -d 'mute the output or the mic'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a pick -d 'make a device the default'
@@ -25,6 +28,9 @@ complete -c points -n "not __fish_seen_subcommand_from $cmds" -a restart -d 'res
 complete -c points -n "__fish_seen_subcommand_from toggle show" -l center -d 'open at the middle of the bar'
 complete -c points -n "__fish_seen_subcommand_from toggle show" -l view -xa 'mixer devices log'
 complete -c points -n "__fish_seen_subcommand_from toggle show" -l tab -xa 'mixer devices log'
+complete -c points -n "__fish_seen_subcommand_from open" -l view -xa 'mixer patchbay hardware log'
+complete -c points -n "__fish_seen_subcommand_from open" -l tab -xa 'mixer patchbay hardware log'
+complete -c points -n "__fish_seen_subcommand_from hw hardware" -l json -d 'JSON output'
 complete -c points -n "__fish_seen_subcommand_from vol mute pick next" -l input -d 'the mic'
 complete -c points -n "__fish_seen_subcommand_from vol mute" -l quiet -d 'no pop-up'
 complete -c points -n "__fish_seen_subcommand_from ls status doctor why" -l json -d 'JSON output'

@@ -19,6 +19,12 @@ Open or close the drawer from the clicked lamp. \fIV\fR is mixer, devices or log
 .BR show " [" \-\-center "] [" \-\-view " \fIV\fR], " hide
 Open or close the drawer.
 .TP
+.BR open " [" \-\-view " \fIV\fR]"
+Open the full Tier 5 Mixer & Patchbay window. \fIV\fR is mixer, patchbay, hardware or log.
+.TP
+.BR hw " [" \-\-json "|scarlett|yeti|arctis ...]"
+Show or set hardware interface controls (Focusrite Scarlett 48V, Air, Safe, Line/Inst, Direct Monitor, mix levels; Yeti X mute and gain; Arctis sidetone and EQ via Coupler). \fBhardware\fR is the same.
+.TP
 .BR vol " [up|down|+\fIN\fR|\-\fIN\fR|\fIN\fR] [" \-\-input "] [" \-\-quiet ]
 Change the output (or input) volume and show the pop-up. With no argument,
 print it. \fB\-\-quiet\fR shows no pop-up.
@@ -33,8 +39,8 @@ name. With no name, open the drawer on its devices.
 .BR next " [" \-\-input ]
 Switch to the next device that is on.
 .TP
-.BR mute-workspace " [\fIWS\fR]"
-Mute or unmute the apps on a workspace, the focused one by default.
+.BR mute-workspace " [\fIWS\fR] [on|off]"
+Mute or unmute the apps on a workspace, the focused one by default. With \fBon\fR or \fBoff\fR, set it idempotently.
 .TP
 .BR move " \fIAPP\fR [\fIDEVICE\fR|default]"
 Send one app's stream to another output (or, for an app that records, input), by any part of their names or ids. Points remembers it and sends the app's next stream there too; \fBdefault\fR lets it follow the default again.

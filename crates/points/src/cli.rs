@@ -16,6 +16,11 @@ Usage:
                                     lamp; V is mixer, devices or log (--tab is the
                                     same as --view)
   points show [--center] [--view V] | hide
+  points open [--view V]            open the full Mixer & Patchbay window
+                                    (V: mixer, patchbay, hardware, log)
+  points hw [--json]                hardware interface status and controls:
+  points hw scarlett <phantom|air|safe|level|monitor|mix|output> VALUE
+  points hw yeti <mute|gain> VALUE  (hardware is the same)
   points vol [up|down|+N|-N|N] [--input] [--quiet]
                                     change the output (or input) volume and
                                     show the pop-up (--quiet: no pop-up)
@@ -24,7 +29,8 @@ Usage:
   points pick [NAME] [--input]      make a device the default by any part of its
                                     name; no NAME opens the drawer's devices
   points next [--input]             switch to the next device that is on
-  points mute-workspace [WS]        mute or unmute the apps on a workspace
+  points mute-workspace [WS] [on|off]
+                                    mute or unmute the apps on a workspace
                                     (the focused one by default)
   points move APP [DEVICE|default]  send one app to another output (or input),
                                     remembered for its next stream
@@ -76,6 +82,8 @@ fn option<'a>(args: &'a [String], name: &str) -> Result<Option<&'a str>> {
 fn options(cmd: &str) -> &'static [&'static str] {
     match cmd {
         "toggle" | "show" => &["--center", "--view", "--tab"],
+        "open" => &["--view", "--tab"],
+        "hw" | "hardware" => &["--json"],
         "vol" | "volume" | "mute" => &["--input", "--quiet"],
         "pick" | "next" => &["--input"],
         "muted" | "ls" | "list" | "why" | "log" | "status" | "doctor" => &["--json"],
@@ -157,6 +165,13 @@ pub fn run(args: &[String]) -> Result<i32> {
             }
             Ok(0)
         }
+        Some("open") => {
+            let view = option(rest, "--view")?
+                .or(option(rest, "--tab")?)
+                .map(String::from);
+            open_studio(view)
+        }
+        Some("hw" | "hardware") => hw(rest),
         Some("vol" | "volume") => vol(rest),
         Some("mute") => mute(rest),
         Some("pick") => pick(rest),
@@ -186,9 +201,19 @@ pub fn run(args: &[String]) -> Result<i32> {
                 on,
             })
         }
-        Some("mute-workspace") => said(&Request::MuteWorkspace {
-            workspace: words(rest, &[]).first().cloned(),
-        }),
+        Some("mute-workspace") => {
+            let w = words(rest, &[]);
+            let (workspace, on) = match w.as_slice() {
+                [] => (None, None),
+                [only] if matches!(only.as_str(), "on" | "off") => (None, Some(only == "on")),
+                [ws] => (Some(ws.clone()), None),
+                [ws, state, ..] => (
+                    Some(ws.clone()),
+                    Some(points_core::hardware::parse_toggle(state, None).map_err(|e| anyhow!(e))?),
+                ),
+            };
+            said(&Request::MuteWorkspace { workspace, on })
+        }
         Some("rules") => rules(rest),
         Some("probe") => probe(&words(rest, &[]).join(" ")),
         Some("muted") => muted(flag(rest, "--json")),
@@ -849,6 +874,49 @@ fn doctor(json: bool) -> Result<i32> {
     if !missing {
         checks.push(("tools", "ok", "every program Points runs is here".into()));
     }
+    if crate::presence::find("amixer").is_some() {
+        let cards = crate::hardware::discover_cards();
+        let (sc, yt) = crate::hardware::read_all_alsa(&cards);
+        match sc {
+            Some(s) => {
+                let fw = s
+                    .firmware
+                    .map(|f| format!(" (fw {f})"))
+                    .unwrap_or_default();
+                checks.push((
+                    "scarlett",
+                    "ok",
+                    format!(
+                        "{}{fw}: 48V {}, Air {}, Monitor {}",
+                        s.name,
+                        if s.phantom_48v { "on" } else { "off" },
+                        s.air,
+                        if s.direct_monitor { "on" } else { "off" }
+                    ),
+                ));
+            }
+            None => checks.push(("scarlett", "info", "no Focusrite Scarlett detected".into())),
+        }
+        match yt {
+            Some(y) => checks.push((
+                "yeti",
+                "ok",
+                format!(
+                    "{}: {}, gain {}%",
+                    y.name,
+                    if y.muted { "muted" } else { "live" },
+                    y.gain_percent()
+                ),
+            )),
+            None => checks.push(("yeti", "info", "no Yeti X detected".into())),
+        }
+    } else {
+        checks.push((
+            "amixer",
+            "warn",
+            "no amixer: Scarlett and Yeti X hardware controls need alsa-utils".into(),
+        ));
+    }
     let ok = !checks.iter().any(|(_, lvl, _)| *lvl == "fail");
     if json {
         let items: Vec<_> = checks
@@ -1059,6 +1127,153 @@ fn open(toggle: bool, center: bool, view: Option<String>) -> Result<i32> {
     Ok(0)
 }
 
+fn open_studio(view: Option<String>) -> Result<i32> {
+    let session = Session::current();
+    send(&Request::Open { session, view })?;
+    Ok(0)
+}
+
+fn hw(args: &[String]) -> Result<i32> {
+    use points_core::hardware::{self, HardwareAction};
+    let w = words(args, &[]);
+    if w.is_empty() {
+        let s = snapshot()?;
+        let mut out = std::io::stdout().lock();
+        if flag(args, "--json") {
+            writeln!(out, "{}", serde_json::to_string_pretty(&s.hardware)?)?;
+            return Ok(0);
+        }
+        if s.hardware.is_empty() {
+            writeln!(out, "No hardware interfaces detected.")?;
+            return Ok(0);
+        }
+        if let Some(sc) = &s.hardware.scarlett {
+            let fw = sc
+                .firmware
+                .map(|f| format!(" (fw {f})"))
+                .unwrap_or_default();
+            writeln!(out, "{}{fw} [card {}]", sc.name, sc.card)?;
+            writeln!(out, "  48V phantom     {}", if sc.phantom_48v { "on" } else { "off" })?;
+            writeln!(out, "  air             {}", sc.air)?;
+            if let Some(safe) = sc.safe_mode {
+                writeln!(out, "  safe            {}", if safe { "on" } else { "off" })?;
+            }
+            if let Some(lvl) = &sc.inst_level {
+                writeln!(out, "  input level     {lvl}")?;
+            }
+            writeln!(
+                out,
+                "  direct monitor  {}",
+                if sc.direct_monitor { "on" } else { "off" }
+            )?;
+            if let Some(m) = sc.direct_monitor_mix {
+                writeln!(out, "  monitor mix     {m}%")?;
+            }
+            if let Some(m) = sc.output_mix {
+                writeln!(out, "  output mix      {m}%")?;
+            }
+        }
+        if let Some(y) = &s.hardware.yeti {
+            writeln!(out, "{} [card {}]", y.name, y.card)?;
+            writeln!(out, "  mic             {}", if y.muted { "muted" } else { "live" })?;
+            let db = y
+                .gain_db
+                .map(|d| format!(" ({d:.0} dB)"))
+                .unwrap_or_default();
+            writeln!(out, "  gain            {}%{db}", y.gain_percent())?;
+        }
+        if let Some(a) = &s.hardware.arctis {
+            let bat = a
+                .battery_percent
+                .map(|p| format!(" {p}%"))
+                .unwrap_or_default();
+            writeln!(
+                out,
+                "Arctis Nova Pro ({}{bat})",
+                if a.connected { "on" } else { "off" }
+            )?;
+            if let Some(st) = a.sidetone {
+                writeln!(out, "  sidetone        {st}/128")?;
+            }
+            if let Some(eq) = a.eq {
+                writeln!(out, "  eq              slot {eq}")?;
+            }
+        }
+        return Ok(0);
+    }
+    let cur = snapshot()?.hardware;
+    let action = match w.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["scarlett", "phantom" | "48v", v] => HardwareAction::ScarlettPhantom {
+            on: hardware::parse_toggle(v, cur.scarlett.as_ref().map(|s| s.phantom_48v))
+                .map_err(|e| anyhow!(e))?,
+        },
+        ["scarlett", "air", rest @ ..] if !rest.is_empty() => HardwareAction::ScarlettAir {
+            mode: rest.join(" "),
+        },
+        ["scarlett", "safe", v] => HardwareAction::ScarlettSafe {
+            on: hardware::parse_toggle(v, cur.scarlett.as_ref().and_then(|s| s.safe_mode))
+                .map_err(|e| anyhow!(e))?,
+        },
+        ["scarlett", "level" | "inst", v] => HardwareAction::ScarlettInst {
+            mode: (*v).to_string(),
+        },
+        ["scarlett", "monitor" | "direct-monitor", v] => HardwareAction::ScarlettDirectMonitor {
+            on: hardware::parse_toggle(v, cur.scarlett.as_ref().map(|s| s.direct_monitor))
+                .map_err(|e| anyhow!(e))?,
+        },
+        ["scarlett", "mix" | "monitor-mix", v] => {
+            let pct: u8 = v
+                .trim_end_matches('%')
+                .parse()
+                .map_err(|_| anyhow!("monitor mix must be 0 to 100"))?;
+            HardwareAction::ScarlettMonitorMix {
+                percent: pct.min(100),
+            }
+        }
+        ["scarlett", "output" | "output-mix", v] => {
+            let pct: u8 = v
+                .trim_end_matches('%')
+                .parse()
+                .map_err(|_| anyhow!("output mix must be 0 to 100"))?;
+            HardwareAction::ScarlettOutputMix {
+                percent: pct.min(100),
+            }
+        }
+        ["yeti", "mute", v] => HardwareAction::YetiMute {
+            on: hardware::parse_toggle(v, cur.yeti.as_ref().map(|y| y.muted))
+                .map_err(|e| anyhow!(e))?,
+        },
+        ["yeti", "gain", v] => {
+            let (value, is_percent) = hardware::parse_yeti_gain(v).map_err(|e| anyhow!(e))?;
+            HardwareAction::YetiGain { value, is_percent }
+        }
+        ["arctis", "sidetone", v] => {
+            let level: u8 = v
+                .parse()
+                .ok()
+                .filter(|n: &u8| *n <= 128)
+                .ok_or_else(|| anyhow!("sidetone must be 0 to 128"))?;
+            HardwareAction::ArctisSidetone { level }
+        }
+        ["arctis", "eq", v] => {
+            let slot = match v.to_ascii_lowercase().as_str() {
+                "0" | "flat" => 0,
+                "1" | "bass" => 1,
+                "2" | "focus" => 2,
+                "3" | "smiley" => 3,
+                _ => return Err(anyhow!("eq must be flat, bass, focus, smiley, or 0..3")),
+            };
+            HardwareAction::ArctisEq { slot }
+        }
+        _ => {
+            return Err(anyhow!(
+                "usage: points hw [scarlett <phantom|air|safe|level|monitor|mix|output> VALUE | yeti <mute|gain> VALUE | arctis <sidetone|eq> VALUE]"
+            ));
+        }
+    };
+    said(&Request::Hardware { action })
+}
+
 /// Runs the new `points bar` in this process after an upgrade replaced the
 /// binary.
 fn reexec_bar() {
@@ -1143,6 +1358,8 @@ mod tests {
             "toggle",
             "show",
             "hide",
+            "open",
+            "hw",
             "vol",
             "mute",
             "pick",

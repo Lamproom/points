@@ -833,3 +833,104 @@ fn sway_workspace_mute_reacts_to_events() {
     let said = sway_run(&["mute-workspace"]);
     assert!(said.contains("Workspace 10 plays sound again"), "{said}");
 }
+
+#[test]
+fn hardware_controls_and_idempotent_workspace_mute() {
+    let d = Desk::build("hardware", "", &[], CONFIG, &|dir| {
+        let c5 = dir.join("sysfs/card5/device");
+        let c4 = dir.join("sysfs/card4/device");
+        std::fs::create_dir_all(&c5).unwrap();
+        std::fs::create_dir_all(&c4).unwrap();
+        std::fs::write(c5.join("usbid"), "1235:8218\n").unwrap();
+        std::fs::write(dir.join("sysfs/card5/id"), "ScarlettSolo\n").unwrap();
+        std::fs::write(c4.join("usbid"), "046d:0aaf\n").unwrap();
+        std::fs::write(dir.join("sysfs/card4/id"), "YetiX\n").unwrap();
+        let sc_state = dir.join("sc.txt");
+        let yt_state = dir.join("yt.txt");
+        std::fs::write(
+            &sc_state,
+            "numid=4,iface=CARD,name='Firmware Version'\n  ; type=INTEGER,access=r-------,values=1,min=0,max=0,step=0\n  : values=2417\nnumid=7,iface=MIXER,name='Line In 2 Air Capture Enum'\n  ; type=ENUMERATED,access=rw------,values=1,items=3\n  ; Item #0 'Off'\n  ; Item #1 'Presence'\n  ; Item #2 'Presence + Drive'\n  : values=0\nnumid=8,iface=MIXER,name='Line In 2 Phantom Power Capture Switch'\n  ; type=BOOLEAN,access=rw------,values=1\n  : values=off\nnumid=48,iface=MIXER,name='Direct Monitor Playback Switch'\n  ; type=BOOLEAN,access=rw------,values=1\n  : values=off\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &yt_state,
+            "numid=5,iface=MIXER,name='Mic Capture Switch'\n  ; type=BOOLEAN,access=rw------,values=1\n  : values=on\nnumid=6,iface=MIXER,name='Mic Capture Volume'\n  ; type=INTEGER,access=rw---R--,values=1,min=0,max=21,step=0\n  : values=9\n  | dBminmax-min=0.00dB,max=21.00dB\n",
+        )
+        .unwrap();
+        script(
+            &dir.join("bin/amixer"),
+            &format!(
+                r#"if [ "$2" = "5" ] && [ "$3" = "contents" ]; then
+  cat '{sc}'
+elif [ "$2" = "4" ] && [ "$3" = "contents" ]; then
+  cat '{yt}'
+elif [ "$3" = "cset" ]; then
+  echo "$*" >> '{log}'
+  case "$4" in
+    *"Phantom Power"*)
+      sed -i "/Phantom Power/,/: values=/s/: values=.*/: values=$5/" '{sc}'
+      ;;
+    *"Air Capture Enum"*)
+      idx=0; [ "$5" = "Presence" ] && idx=1; [ "$5" = "Presence + Drive" ] && idx=2
+      sed -i "/Air Capture Enum/,/: values=/s/: values=.*/: values=$idx/" '{sc}'
+      ;;
+    *"Direct Monitor"*)
+      sed -i "/Direct Monitor/,/: values=/s/: values=.*/: values=$5/" '{sc}'
+      ;;
+    *"Mic Capture Switch"*)
+      sed -i "/Mic Capture Switch/,/: values=/s/: values=.*/: values=$5/" '{yt}'
+      ;;
+    *"Mic Capture Volume"*)
+      sed -i "/Mic Capture Volume/,/: values=/s/: values=.*/: values=$5/" '{yt}'
+      ;;
+  esac
+fi"#,
+                sc = sc_state.display(),
+                yt = yt_state.display(),
+                log = dir.join("amixer.log").display()
+            ),
+        );
+    });
+    // Restart daemon with POINTS_SOUND_SYSFS pointing at our fake sysfs tree.
+    let mut d = d;
+    let _ = d.daemon.kill();
+    let _ = d.daemon.wait();
+    let mut c = cmd(&d.dir);
+    c.env("POINTS_SOUND_SYSFS", d.dir.join("sysfs"));
+    d.daemon = c.arg("daemon").spawn().unwrap();
+    let hw_run = |args: &[&str]| {
+        let mut c = cmd(&d.dir);
+        c.env("POINTS_SOUND_SYSFS", d.dir.join("sysfs"));
+        let out = c.args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "points {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    d.wait_for(|| hw_run(&["hw", "--json"]).contains("2417"));
+    let out = hw_run(&["hw", "scarlett", "phantom", "on"]);
+    assert!(out.contains("48V on"), "{out}");
+    let out = hw_run(&["hw", "scarlett", "air", "presence"]);
+    assert!(out.contains("Air Presence"), "{out}");
+    let out = hw_run(&["hw", "scarlett", "monitor", "on"]);
+    assert!(out.contains("Direct Monitor on"), "{out}");
+    let out = hw_run(&["hw", "yeti", "mute", "on"]);
+    assert!(out.contains("Yeti X muted"), "{out}");
+    let out = hw_run(&["hw", "yeti", "gain", "14db"]);
+    assert!(out.contains("Yeti X gain"), "{out}");
+    let json = hw_run(&["hw", "--json"]);
+    assert!(json.contains("\"phantom_48v\": true"), "{json}");
+    assert!(json.contains("\"air\": \"Presence\""), "{json}");
+    assert!(json.contains("\"direct_monitor\": true"), "{json}");
+    assert!(json.contains("\"muted\": true"), "{json}");
+    assert!(json.contains("\"gain\": 14"), "{json}");
+
+    // Idempotent mute-workspace 10 on -> stays muted; off -> unmuted.
+    let m1 = hw_run(&["mute-workspace", "10", "on"]);
+    let m2 = hw_run(&["mute-workspace", "10", "on"]);
+    assert!(m1.contains("is muted") && m2.contains("is muted"), "{m1} / {m2}");
+    let m3 = hw_run(&["mute-workspace", "10", "off"]);
+    assert!(m3.contains("plays sound again"), "{m3}");
+}

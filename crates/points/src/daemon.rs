@@ -57,6 +57,8 @@ pub struct State {
     on_air: bool,
     /// The meeting Timetable says starts soon, for the pre-flight check.
     upcoming: Option<points_core::preflight::Upcoming>,
+    /// Native ALSA hardware controls and Coupler-bridged Arctis state.
+    hardware: points_core::hardware::HardwareState,
     /// Where output and input were when the meeting moved them, and where
     /// it moved them to (node names), to go back after. A pick or a route
     /// move meanwhile forgets it.
@@ -142,6 +144,7 @@ struct Job {
 pub struct Daemon {
     state: Mutex<State>,
     cmds: mpsc::Sender<Job>,
+    hw_tx: mpsc::Sender<crate::hardware::HwCmd>,
     cards: mpsc::Sender<Card>,
     /// Number of queued or in-flight worker commands, for graceful exit.
     worker_pending: Arc<(Mutex<usize>, Condvar)>,
@@ -256,6 +259,7 @@ fn snapshot_with(st: &State, owners: Option<&wsmute::Owners>, lines: usize) -> S
         live: st.live,
         meeting: st.on_air,
         upcoming: st.upcoming.as_ref(),
+        hardware: &st.hardware,
     })
 }
 
@@ -1967,16 +1971,22 @@ fn move_stream(d: &Shared, app: &str, to: Option<&str>) -> Reply {
     Reply::said(format!("{} \u{2192} {}", a.app, e.label))
 }
 
-fn mute_workspace(d: &Shared, ws: Option<String>) -> Reply {
+fn mute_workspace(d: &Shared, ws: Option<String>, force_on: Option<bool>) -> Reply {
     let Some(ws) = ws.or_else(hypr::active_workspace) else {
         return Reply::err("no workspace given, and the compositor did not say which is focused");
     };
     let mut st = d.lock();
-    let on = !st.muted.contains(&ws);
-    if on {
-        st.muted.insert(ws.clone());
+    let on = force_on.unwrap_or(!st.muted.contains(&ws));
+    let changed = if on {
+        st.muted.insert(ws.clone())
     } else {
-        st.muted.remove(&ws);
+        st.muted.remove(&ws)
+    };
+    if !changed {
+        return Reply::said(format!(
+            "Workspace {ws} {}",
+            if on { "is muted" } else { "plays sound again" }
+        ));
     }
     save_state(&st);
     let what = format!("workspace {ws}");
@@ -2038,6 +2048,7 @@ fn handle(d: Shared, stream: Stream) {
                 | Request::Move { .. }
                 | Request::Unmute { .. }
                 | Request::MuteWorkspace { .. }
+                | Request::Hardware { .. }
         );
         let mut reply = match req {
             Request::Ping => Reply {
@@ -2119,7 +2130,22 @@ fn handle(d: Shared, stream: Stream) {
             Request::Move { app, to } => move_stream(&d, &app, to.as_deref()),
             Request::Listen { app, on } => listen(&d, app.as_deref(), on),
             Request::Unmute { app } => unmute_stored(&d, &app),
-            Request::MuteWorkspace { workspace } => mute_workspace(&d, workspace),
+            Request::MuteWorkspace { workspace, on } => mute_workspace(&d, workspace, on),
+            Request::Open { session, view } => {
+                let _ = d.hw_tx.send(crate::hardware::HwCmd::RefreshArctis);
+                let mut st = d.lock();
+                to_board(&d, &mut st, Event::Open { view }, session);
+                Reply::ok()
+            }
+            Request::Hardware { action } => {
+                let (tx, rx) = mpsc::channel();
+                let _ = d.hw_tx.send(crate::hardware::HwCmd::Apply(action, tx));
+                match rx.recv_timeout(Duration::from_secs(8)) {
+                    Ok(Ok(said)) => Reply::said(said),
+                    Ok(Err(e)) => Reply::err(e),
+                    Err(_) => Reply::err("hardware control did not answer in time"),
+                }
+            }
         };
         if saves {
             flush(&d);
@@ -2265,6 +2291,50 @@ fn unpark(st: &mut State) {
     }
 }
 
+/// Updates ALSA hardware state and notifies open boards/bars when it changes.
+fn hw_watch_thread(d: Shared) {
+    crate::hardware::watch(|scarlett, yeti| {
+        let mut st = d.lock();
+        if st.hardware.scarlett != scarlett || st.hardware.yeti != yeti {
+            st.hardware.scarlett = scarlett;
+            st.hardware.yeti = yeti;
+            refresh(&mut st);
+        }
+    });
+}
+
+/// Runs hardware mixer changes and Coupler Arctis snapshot refreshes off the lock.
+fn hw_worker(d: Shared, rx: mpsc::Receiver<crate::hardware::HwCmd>) {
+    while let Ok(cmd) = rx.recv() {
+        match cmd {
+            crate::hardware::HwCmd::RefreshArctis => {
+                let arctis = crate::hardware::fetch_arctis();
+                let mut st = d.lock();
+                if st.hardware.arctis != arctis {
+                    st.hardware.arctis = arctis;
+                    refresh(&mut st);
+                }
+            }
+            crate::hardware::HwCmd::Apply(action, reply) => {
+                let cur = d.lock().hardware.clone();
+                let res = crate::hardware::apply(&action, d.dry, &cur);
+                match res {
+                    Ok((said, next)) => {
+                        let mut st = d.lock();
+                        st.hardware = next;
+                        log(&mut st, "hw", &said, "hardware control");
+                        refresh(&mut st);
+                        let _ = reply.send(Ok(said));
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn presence_thread(d: Shared) {
     let (coupler, fallback, every, wanted) = {
         let st = d.lock();
@@ -2323,6 +2393,7 @@ fn presence_thread(d: Shared) {
                 let cfg = st.cfg.clone();
                 let changed = points_core::coupler::hear(&cfg, &mut st.heard, &list);
                 unpark(&mut st);
+                let _ = dd.hw_tx.send(crate::hardware::HwCmd::RefreshArctis);
                 changed
             }
             Heard::Probe(on) => {
@@ -2368,6 +2439,7 @@ pub fn run() -> Result<i32> {
         .into_iter()
         .collect();
     let (tx, rx) = mpsc::channel();
+    let (hw_tx, hw_rx) = mpsc::channel();
     let (cards, cards_rx) = mpsc::channel();
     let (disk, disk_rx) = mpsc::channel();
     let worker_pending = Arc::new((Mutex::new(0usize), Condvar::new()));
@@ -2396,6 +2468,7 @@ pub fn run() -> Result<i32> {
             asked: saved.asked_mutes,
             on_air: false,
             upcoming: None,
+            hardware: points_core::hardware::HardwareState::default(),
             before_meeting: BTreeMap::new(),
             ducked: points_core::duck::Now::new(),
             owed: saved.ducked_apps,
@@ -2426,6 +2499,7 @@ pub fn run() -> Result<i32> {
             disk,
         }),
         cmds: tx,
+        hw_tx,
         cards,
         worker_pending,
         board: !flag("POINTS_NO_BOARD"),
@@ -2448,6 +2522,14 @@ pub fn run() -> Result<i32> {
             points_core::version(),
             st.muted.iter().cloned().collect::<Vec<_>>().join(", ")
         );
+    }
+    {
+        let d = d.clone();
+        std::thread::spawn(move || hw_worker(d, hw_rx));
+    }
+    {
+        let d = d.clone();
+        std::thread::spawn(move || hw_watch_thread(d));
     }
     for f in [
         graph_thread,
@@ -2521,6 +2603,7 @@ mod tests {
             seen: BTreeSet::new(),
             on_air: false,
             upcoming: None,
+            hardware: points_core::hardware::HardwareState::default(),
             before_meeting: BTreeMap::new(),
             ducked: points_core::duck::Now::new(),
             owed: points_core::duck::Owed::new(),

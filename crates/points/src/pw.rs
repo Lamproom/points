@@ -53,7 +53,7 @@ fn wait_sleep(
 }
 
 #[cfg(target_os = "linux")]
-fn wait_until(
+pub(crate) fn wait_until(
     child: &mut Child,
     timeout: Duration,
 ) -> std::io::Result<Option<std::process::ExitStatus>> {
@@ -99,7 +99,7 @@ fn wait_until(
 }
 
 #[cfg(not(target_os = "linux"))]
-fn wait_until(
+pub(crate) fn wait_until(
     child: &mut Child,
     timeout: Duration,
 ) -> std::io::Result<Option<std::process::ExitStatus>> {

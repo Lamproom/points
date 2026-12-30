@@ -2,6 +2,7 @@
 
 mod cli;
 mod daemon;
+mod hardware;
 mod hypr;
 mod peers;
 mod presence;
