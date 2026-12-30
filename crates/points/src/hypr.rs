@@ -2,7 +2,7 @@
 //! Hyprland, Sway, and Niri.
 
 use bar_anchor::Compositor;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -22,15 +22,20 @@ const SWAY_EVENT_WORKSPACE: u32 = 0x8000_0000;
 const SWAY_EVENT_WINDOW: u32 = 0x8000_0003;
 const SWAY_MAX_FRAME: u32 = 16 * 1024 * 1024;
 
-const NIRI_EVENTS: [&str; 7] = [
+/// Niri events that can change which workspace a window is on, whatever
+/// they carry. `WindowOpenedOrChanged` also fires for every title change:
+/// see [`NiriWindows`].
+const NIRI_EVENTS: [&str; 4] = [
     "WindowsChanged",
-    "WindowOpenedOrChanged",
     "WindowClosed",
-    "WorkspaceActivated",
     "WorkspacesChanged",
-    "WindowLayoutsChanged",
     "ConfigLoaded",
 ];
+
+/// The pid and workspace of each window, as far as the events said, so a
+/// new title is not taken for a move.
+#[derive(Default)]
+struct NiriWindows(HashMap<u64, (Option<i64>, Option<u64>)>);
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
@@ -196,16 +201,49 @@ fn watch_sway_at(sock: &Path, changed: &mut impl FnMut()) -> io::Result<()> {
     Ok(())
 }
 
-fn niri_event_triggers(line: &str) -> bool {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-        return false;
-    };
-    let name = match &v {
-        serde_json::Value::Object(map) => map.keys().next().map(String::as_str),
-        serde_json::Value::String(s) => Some(s.as_str()),
-        _ => None,
-    };
-    name.is_some_and(|n| NIRI_EVENTS.contains(&n))
+impl NiriWindows {
+    /// Takes in one window; whether it is new or moved.
+    fn learn(&mut self, w: &serde_json::Value) -> bool {
+        let Some(id) = w.get("id").and_then(|v| v.as_u64()) else {
+            return true;
+        };
+        let now = (
+            w.get("pid").and_then(|v| v.as_i64()),
+            w.get("workspace_id").and_then(|v| v.as_u64()),
+        );
+        self.0.insert(id, now) != Some(now)
+    }
+
+    /// Whether this event is a reason to read the windows again.
+    fn triggers(&mut self, line: &str) -> bool {
+        let Ok(serde_json::Value::Object(ev)) = serde_json::from_str(line) else {
+            return false;
+        };
+        let Some((name, body)) = ev.iter().next() else {
+            return false;
+        };
+        match name.as_str() {
+            "WindowOpenedOrChanged" => return body.get("window").is_none_or(|w| self.learn(w)),
+            "WindowsChanged" => {
+                self.0.clear();
+                for w in body
+                    .get("windows")
+                    .and_then(|w| w.as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    self.learn(w);
+                }
+            }
+            "WindowClosed" => {
+                if let Some(id) = body.get("id").and_then(|v| v.as_u64()) {
+                    self.0.remove(&id);
+                }
+            }
+            _ => {}
+        }
+        NIRI_EVENTS.contains(&name.as_str())
+    }
 }
 
 fn watch_niri_at(sock: &Path, changed: &mut impl FnMut()) -> io::Result<()> {
@@ -227,12 +265,13 @@ fn watch_niri_at(sock: &Path, changed: &mut impl FnMut()) -> io::Result<()> {
     reader.get_ref().set_read_timeout(None)?;
     reader.get_ref().set_write_timeout(None)?;
     changed();
+    let mut windows = NiriWindows::default();
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 {
             return Ok(());
         }
-        if niri_event_triggers(&line) {
+        if windows.triggers(&line) {
             changed();
         }
     }
@@ -515,7 +554,10 @@ mod tests {
             for ev in [
                 r#"{"WindowsChanged":{"windows":[]}}"#,
                 r#"{"WindowFocusChanged":{"id":1}}"#,
-                r#"{"WindowOpenedOrChanged":{"window":{}}}"#,
+                r#"{"WindowOpenedOrChanged":{"window":{"id":1,"pid":9,"workspace_id":2,"title":"a"}}}"#,
+                // Only the title: nothing to read again.
+                r#"{"WindowOpenedOrChanged":{"window":{"id":1,"pid":9,"workspace_id":2,"title":"b"}}}"#,
+                r#"{"WindowOpenedOrChanged":{"window":{"id":1,"pid":9,"workspace_id":3,"title":"b"}}}"#,
                 r#"{"WindowClosed":{"id":1}}"#,
                 r#"{"WorkspaceActivated":{"id":2,"focused":true}}"#,
                 r#"{"WorkspacesChanged":{"workspaces":[]}}"#,
@@ -531,7 +573,8 @@ mod tests {
         let mut hits = 0usize;
         watch_niri_at(&sock, &mut || hits += 1).unwrap();
         server.join().unwrap();
-        assert_eq!(hits, 8);
+        // Connecting, the four that always count, the new window and its move.
+        assert_eq!(hits, 7);
 
         let sock_err = dir.path("niri-err.sock");
         let listener = UnixListener::bind(&sock_err).unwrap();
