@@ -1,6 +1,6 @@
 //! The other Lamproom daemons Points listens to: their bar lines over
 //! their sockets (newline-delimited JSON, `{"cmd":"subscribe","kind":
-//! "bar"}`), so it hears a change when they say it and polls nothing. While
+//! "bar"}`), so it hears a change when they say it. While
 //! one is away Points tries again every 10 seconds, or 30 while its socket
 //! file is not there at all.
 

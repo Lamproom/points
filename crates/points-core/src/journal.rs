@@ -6,8 +6,11 @@ use crate::model::LogLine;
 use std::io::{BufRead, Write};
 use std::path::Path;
 
-/// How many lines the daemon keeps in memory and the drawer shows.
+/// How many lines the daemon keeps in memory.
 pub const KEEP: usize = 200;
+
+/// How many of them a snapshot carries, which is what the drawer shows.
+pub const SHOWN: usize = 80;
 
 /// The log is cut back to this many lines when it grows past twice that.
 const FILE_KEEP: usize = 5000;

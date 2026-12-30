@@ -17,8 +17,8 @@ pub enum Level {
     Quiet,
     /// You muted the output.
     Muted,
-    /// Sound goes somewhere you cannot hear: a silent sink, a device that
-    /// is off, or nothing.
+    /// Sound goes somewhere you cannot hear (a silent sink, a device that
+    /// is off, or nothing), or the config is broken and routes nothing.
     Amber,
     /// No daemon, or no PipeWire.
     Offline,
@@ -133,6 +133,9 @@ pub struct StartMuted {
     /// Points). Empty: some other mixer.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
+    /// `points unmute` is clearing it now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clearing: bool,
 }
 
 /// One line of the route log.
@@ -200,6 +203,9 @@ impl Snapshot {
         if let Some(p) = &self.preflight {
             return Some(p.clone());
         }
+        if let Some(e) = &self.config_error {
+            return Some(format!("Config problem, nothing is routed: {e}"));
+        }
         let out = match self.output() {
             None => Some("No output device".to_string()),
             Some(o) if o.silent => Some(format!("{} plays to nowhere", o.label)),
@@ -249,6 +255,10 @@ pub fn icon_for(cfg: &Config, key: Option<&str>, n: &Node) -> String {
     }
 }
 
+/// Apps sent to a device: whether it is the app's recording stream, and its
+/// name, to the device's `node.name`. An app that plays and records has two.
+pub type Picks = BTreeMap<(bool, String), String>;
+
 /// Everything the daemon knows, for [`build`].
 pub struct World<'a> {
     pub cfg: &'a Config,
@@ -258,6 +268,8 @@ pub struct World<'a> {
     pub ledger: &'a Ledger,
     /// Apps muted through Points at your word (the drawer, `points mute`).
     pub asked: &'a BTreeSet<String>,
+    /// Stored mutes being cleared now, by app name.
+    pub clearing: &'a BTreeSet<String>,
     /// WirePlumber's stored mutes.
     pub stored: &'a [crate::wpstate::Stored],
     pub listening: &'a BTreeSet<u32>,
@@ -268,8 +280,7 @@ pub struct World<'a> {
     /// Pre-resolved stream PID to window workspaces, when already computed
     /// for this pass.
     pub owners: Option<&'a wsmute::Owners>,
-    /// Apps sent to a device, by app name: the device's `node.name`.
-    pub picks: &'a BTreeMap<String, String>,
+    pub picks: &'a Picks,
     pub presence: &'a str,
     pub log: &'a [LogLine],
     pub config_error: Option<String>,
@@ -379,16 +390,19 @@ pub fn build(w: World) -> Snapshot {
                 }),
                 running: n.state == "running",
                 role: n.role.clone(),
-                pinned: w.picks.get(n.app_name()).map(|name| {
-                    let class = if capture { Class::Source } else { Class::Sink };
-                    let node = w.graph.by_name(class, name);
-                    let key = w.cfg.device_for(name, !capture);
-                    if key.is_some() || node.is_some() {
-                        route::short(w.cfg, key, node)
-                    } else {
-                        name.clone()
-                    }
-                }),
+                pinned: w
+                    .picks
+                    .get(&(capture, n.app_name().to_string()))
+                    .map(|name| {
+                        let class = if capture { Class::Source } else { Class::Sink };
+                        let node = w.graph.by_name(class, name);
+                        let key = w.cfg.device_for(name, !capture);
+                        if key.is_some() || node.is_some() {
+                            route::short(w.cfg, key, node)
+                        } else {
+                            name.clone()
+                        }
+                    }),
             }
         })
         .collect();
@@ -408,7 +422,7 @@ pub fn build(w: World) -> Snapshot {
     });
     let level = if !w.live {
         Level::Offline
-    } else if (w.meeting && mic_muted) || preflight.is_some() {
+    } else if (w.meeting && mic_muted) || preflight.is_some() || w.config_error.is_some() {
         Level::Amber
     } else {
         match out {
@@ -440,6 +454,7 @@ pub fn build(w: World) -> Snapshot {
                 app: st.value.clone(),
                 key: st.key.clone(),
                 input: st.input,
+                clearing: w.clearing.contains(&st.value),
                 by: if w.ledger.apps.contains(&st.value) {
                     "workspace".into()
                 } else if w.asked.contains(&st.value) {
@@ -589,13 +604,14 @@ mod tests {
             windows: &Windows::new(),
             ledger: &Ledger::default(),
             asked: &BTreeSet::new(),
+            clearing: &BTreeSet::new(),
             stored: &[],
             listening: &BTreeSet::new(),
             ducked: &BTreeSet::new(),
             muted: &["10".to_string()].into(),
             procs: &NoProcs,
             owners: None,
-            picks: &BTreeMap::new(),
+            picks: &Picks::new(),
             presence: "coupler",
             log: &[],
             config_error: None,

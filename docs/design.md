@@ -17,6 +17,11 @@ how loud. It never shows a title or a cover, only apps and devices.
   lines; while the daemon is away it prints the offline line and starts one
   at most every 10 seconds.
 
+When `points.service` is enabled or running, a client that finds no daemon
+(or an older build) asks systemd to start (or restart) it, so the daemon
+never ends up in the bar's cgroup. With `POINTS_RUNTIME_DIR` set, a client
+never touches the unit.
+
 ## What the daemon hears
 
 Each source has its own thread; every change runs `react` under the one
@@ -26,21 +31,41 @@ lock.
   the whole graph, later ones are the changed objects in full, removals as
   `{"id": N, "info": null}` and metadata as only the keys that changed
   (`graph.rs` folds them). It is restarted 2 seconds after it ends, and the
-  graph starts over.
-- **Hyprland**: the event socket (`.socket2.sock`). An `openwindow`,
-  `closewindow`, `movewindow`, `movewindowv2` or `configreloaded` event,
-  settled for 50 ms, rereads `j/clients`. The newest instance on disk is
-  used when `HYPRLAND_INSTANCE_SIGNATURE` names a dead one.
-- **The headset**: `coupler devices --json`, then a `coupler watch --json`
-  child (see below). Only devices with `present = "headset"` need it; with
-  none configured the thread does nothing.
+  graph starts over, with everything Points kept by node id.
+- **The compositor**: Hyprland's event socket, sway's `window` and
+  `workspace` events or niri's event stream (`hypr.rs`). An event that can
+  change which workspace a window is on, settled for 50 ms, rereads the
+  windows. niri reports a title change with the same event as a move, so
+  only one whose process or workspace changed counts.
+- **The headset**: Coupler's socket (see below). Only devices with
+  `present = "headset"` need it; with none configured the thread does
+  nothing.
 
-Nothing polls PipeWire or Hyprland. The fallback probe is the one timer.
+PipeWire and the compositor are never polled. The timers are the fallback
+probe (while Coupler is away) and connecting again to a sibling that is
+away: Logbook and Timetable every 10 seconds, 30 while there is no socket.
+
+## What happens off the lock
+
+- `wpctl` and `pw-metadata` run on one worker thread, one at a time, each
+  with a deadline. A volume, mute, default or target a later call replaces
+  is skipped.
+- The route log and `state.json` are written on a disk thread. A command
+  that changes them answers once they are written.
+- Route cards, starting the drawer and clearing a stored mute have threads
+  of their own.
+
+A mute, a pick and a switch to the next device are answered (and logged)
+once PipeWire took them; one that fails is an error in the reply, a line in
+the route log ("could not mute it: ...") and a pop-up. A move Points
+decided on is tried once more after 300 ms, then logged as failed.
 
 ## Coupler contract
 
-Coupler owns the headset. Each line of `coupler watch --json` is a device,
-and `coupler devices --json` is an array of them:
+Coupler owns the headset. Points subscribes to its daemon at
+`$XDG_RUNTIME_DIR/coupler/coupler.sock` with
+`{"cmd":"subscribe","kind":"watch"}`, as `coupler watch --json` does. Every
+line is a device: all of them first, then one per change:
 
 ```json
 {"id": "...", "kind": "headset", "name": "...", "connected": true,
@@ -48,11 +73,14 @@ and `coupler devices --json` is an array of them:
 ```
 
 Points reads `connected` for every `present = "headset"` device whose
-`coupler` value is contained (any case) in the device's id or name. When
-`coupler` is not on PATH (or in `~/.local/bin`) or its stream ends, Points
-logs that it is on the fallback, runs `headsetcontrol -o json` every
-`presence.every` seconds (10 at least) for a minute, then tries Coupler
-again. The probe's first answer counts; after that a change counts only
+`coupler` value is contained (any case) in the device's id or name. The
+socket and not the command, because `coupler watch` waits quietly while its
+daemon is dead, and the last state would stand. When nobody answers for 5
+seconds, Points logs that it is on the fallback, runs `headsetcontrol -o
+json` every `presence.every` seconds (10 at least) and looks for Coupler
+each time. With no fallback the headset is not known until Coupler is back,
+and the same word as before is then no change. `presence.coupler = ""`
+never asks Coupler. The probe's first answer counts; after that a change counts only
 when two readings in a row agree, because HID reads flake.
 
 ## Presence
@@ -71,8 +99,10 @@ presence before and after it. The first rule that applies wins; none
 applies when no device in the route is on, or the default is already the
 first one on.
 
-1. A device in the route came on (was not known on, is now on) and is the
-   first one on: move to it ("Arctis on").
+1. A device in the route came on (was not known on or had no node on this
+   side, is now on with one) and is the first one on: move to it ("Arctis
+   on"). A headset's mic and sink can show up apart; each side moves when
+   its own is there.
 2. The device you were hearing is now known off and was not before: move to
    the first one on ("Arctis off").
 3. There is no default at all: move.
@@ -113,7 +143,9 @@ of any route device that has a node, and nothing plays, it hops
 `wpctl set-default` through the route's devices in reverse and back to the
 configured one (`route::fallback_hops`), which leaves them ahead of it and
 the default where it was, and logs "Agents was ahead of Desk in
-WirePlumber's fallback list". It does not try again for 30 seconds, so a
+WirePlumber's fallback list". It waits while the file does not name the
+default PipeWire has, as just after a move, so the hops never end on the
+device sound just left. It does not try again for 30 seconds, so a
 stack WirePlumber has not saved yet is not hopped twice. A silent default
 you picked is left alone. Rule 5 still moves off a silent default after
 the fact.
@@ -176,7 +208,7 @@ timetable = false` turns it off.
 `wsmute::reconcile` runs on every change. A playback stream belongs to a
 window when its process owns the window, or an ancestor running the same
 executable does. A stream whose windows are all on a muted workspace (by id
-or name) is held:
+or name) is held, tried twice at most when PipeWire never shows it held:
 
 - With a silent device (`[workspaces] to`, by default the first `silent`
   device that has a sink, and its node is in the graph) it is sent there
@@ -233,7 +265,7 @@ the key and the stream follows the default again.
 
 WirePlumber 0.5 does not keep a target set this way for the app's next
 stream, so Points does: the app's device is kept in `state.json`
-(`app_outputs`), and a new stream of that app is sent there when it
+(`app_outputs`, and `app_inputs` for what it records from), and a new stream of that app is sent there when it
 arrives, once, so moving it again by hand sticks. `points ls` and the chip
 show it as sent.
 
@@ -263,7 +295,7 @@ device's active route (`Route` param, matched by `card.profile.device`), so
 and never passes `volume.max` (a device already above it can come down).
 Turning a muted device up unmutes it. A volume set but not yet seen in the
 graph is used for the next step for 1.5 seconds, so a held key does not
-repeat itself.
+repeat itself; a mute likewise, so two quick toggles are on and off again.
 
 ## Probe
 
@@ -308,13 +340,22 @@ silent, a device known off, a port with nothing on the other end (an HDMI
 monitor asleep or unplugged: the card's active route says `available:
 no`), or nothing; or any running, unmuted app plays to such a device or to
 nothing at all (`Snapshot::nowhere`, "Film plays to Monitor, which is
-asleep"). Apps a muted workspace holds, and streams that asked for the silent
+asleep"). A config that does not parse is amber too: Points runs on the
+defaults, so nothing is routed. Apps a muted workspace holds, and streams that asked for the silent
 sink themselves (`target.object` in their own properties, as an agent's
 `PULSE_SINK=agents_mute` sets), play to nowhere on purpose and do not
 count. The tooltip and the drawer's notice say why, and the app's row
 is marked.
 `tooltip` names the output and input in full, what is playing, the muted
 workspaces and the last route change. `percentage` is the volume.
+`muted_workspaces` lists the muted workspaces (left out when there are
+none), for a bar that marks them.
+
+## Doctor
+
+`points doctor` checks the config, the daemon and its build, PipeWire, where
+the headset is heard from (when a device needs it) and the programs Points
+runs. It exits 1 when a check fails; a warning does not.
 
 ## Files
 
@@ -323,7 +364,7 @@ workspaces and the last route change. `percentage` is the volume.
 - `~/.local/state/points/route.log`: one JSON line per change (`at`,
   `kind`, `what`, `why`), cut back to its last 5000 lines.
 - `~/.local/state/points/state.json`: the muted workspaces, the ledger
-  and the apps sent to a device.
+  and the apps sent to a device (`app_outputs`, `app_inputs`).
 - `~/.local/state/points/daemon.log`, `board.log`.
 
 Every location moves with `POINTS_CONFIG_DIR`, `POINTS_STATE_DIR` and

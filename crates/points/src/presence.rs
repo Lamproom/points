@@ -1,15 +1,15 @@
-//! Whether the headset is on. Coupler owns the headset: Points runs
-//! `coupler watch --json` as a child and reads a line per change, after
-//! one `coupler devices --json` for where things stand. When Coupler is not
-//! installed or its stream ends, Points asks the base station itself
-//! (`headsetcontrol`), no more often than every 10 seconds, says so in its
-//! log, and tries Coupler again a minute later.
+//! Whether the headset is on. Coupler owns the headset: Points subscribes
+//! to its daemon's socket and reads where every device stands, then a line
+//! per change. When Coupler is not running, Points asks the base station
+//! itself (`headsetcontrol`), no more often than every 10 seconds, says so
+//! in its log, and looks for Coupler again each time.
 
 use points_core::coupler::{self, CouplerDevice};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub enum Heard {
     /// Where presence comes from now: `coupler`, `fallback` or `none`.
@@ -71,60 +71,60 @@ fn output(bin: &PathBuf, args: &[&str], secs: u64) -> Option<String> {
     reader.join().ok()
 }
 
-/// How long the fallback runs before Coupler is tried again.
-const RETRY_COUPLER: Duration = Duration::from_secs(60);
+/// How long Coupler may be gone (an upgrade restarts it, a login starts it
+/// after Points) before the fallback takes over.
+const GRACE: Duration = Duration::from_secs(5);
 
-/// Never returns. `coupler` and `fallback` are the config's programs,
-/// `every` the fallback's period.
-pub fn run(coupler_bin: String, fallback: String, every: u64, send: impl Fn(Heard)) -> ! {
-    let mut said_missing = false;
+/// Subscribes to Coupler's daemon the way `coupler watch --json` does. The
+/// socket and not the program: `coupler watch` waits quietly while its
+/// daemon is dead, and the headset's last state would stand forever.
+fn connect() -> Option<UnixStream> {
+    let mut s = UnixStream::connect(points_core::paths::peer_socket("coupler")).ok()?;
+    s.write_all(b"{\"cmd\":\"subscribe\",\"kind\":\"watch\"}\n")
+        .ok()?;
+    Some(s)
+}
+
+/// Never returns. `use_coupler` and `fallback` are the config's, `every`
+/// the fallback's period. While Coupler is away it is looked for each time
+/// the fallback asks.
+pub fn run(use_coupler: bool, fallback: String, every: u64, send: impl Fn(Heard)) -> ! {
+    let every = Duration::from_secs(every.max(10));
+    let mut source = "";
+    let mut say = |now: &'static str| {
+        if source != now {
+            source = now;
+            send(Heard::Source(now.into()));
+        }
+    };
+    let mut away = Instant::now();
     // HID reads flake: the probe's first answer counts, a change only once
     // it is read twice in a row.
     let (mut last, mut sent) = (None::<bool>, None::<bool>);
     loop {
-        if let Some(bin) = find(&coupler_bin) {
-            said_missing = false;
-            if let Some(list) = output(&bin, &["devices", "--json"], 5) {
-                send(Heard::Devices(coupler::parse(&list)));
-            }
-            let child = Command::new(&bin)
-                .args(["watch", "--json"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn();
-            if let Ok(mut child) = child
-                && let Some(out) = child.stdout.take()
-            {
-                send(Heard::Source("coupler".into()));
-                eprintln!("points: hearing the headset from {} watch", bin.display());
-                for line in BufReader::new(out).lines() {
-                    let Ok(line) = line else { break };
-                    let devices = coupler::parse(&line);
-                    if !devices.is_empty() {
-                        send(Heard::Devices(devices));
-                    }
+        if use_coupler && let Some(s) = connect() {
+            say("coupler");
+            let began = Instant::now();
+            for line in BufReader::new(s).lines() {
+                let Ok(line) = line else { break };
+                let devices = coupler::parse(&line);
+                if !devices.is_empty() {
+                    send(Heard::Devices(devices));
                 }
-                let _ = child.kill();
-                let _ = child.wait();
-                eprintln!("points: coupler watch ended; on the fallback");
             }
-        } else if !said_missing {
-            said_missing = true;
-            eprintln!("points: {coupler_bin} is not installed; on the fallback");
+            eprintln!("points: Coupler went away");
+            (last, sent) = (None, None);
+            // One that hangs up at once is not back.
+            if began.elapsed() > Duration::from_secs(1) {
+                away = Instant::now();
+            }
         }
-        let Some(probe) = find(&fallback) else {
-            send(Heard::Source("none".into()));
-            std::thread::sleep(RETRY_COUPLER);
+        if use_coupler && away.elapsed() < GRACE {
+            std::thread::sleep(Duration::from_millis(500));
             continue;
-        };
-        send(Heard::Source("fallback".into()));
-        eprintln!(
-            "points: asking {} every {every}s until Coupler is back",
-            probe.display()
-        );
-        let start = std::time::Instant::now();
-        while start.elapsed() < RETRY_COUPLER {
+        }
+        if let Some(probe) = find(&fallback) {
+            say("fallback");
             if let Some(on) = output(&probe, &["-o", "json"], 5)
                 .as_deref()
                 .and_then(coupler::parse_headsetcontrol)
@@ -135,7 +135,9 @@ pub fn run(coupler_bin: String, fallback: String, every: u64, send: impl Fn(Hear
                 }
                 last = Some(on);
             }
-            std::thread::sleep(Duration::from_secs(every.max(10)));
+        } else {
+            say("none");
         }
+        std::thread::sleep(every);
     }
 }

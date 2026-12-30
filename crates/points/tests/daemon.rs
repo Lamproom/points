@@ -1,7 +1,7 @@
 //! The real daemon and CLI against stand-ins: `pw-dump` prints a dump of a
 //! real desk and waits, `wpctl` writes what it was asked to a file, and
-//! `coupler` follows Coupler's contract (`devices --json`, then `watch
-//! --json` turning the headset on). Nothing here reaches the desktop's
+//! Coupler is a socket that follows its daemon's contract (a line per
+//! device, then one when the headset turns on). Nothing here reaches the desktop's
 //! PipeWire, Hyprland or Coupler.
 
 #![cfg(target_os = "linux")]
@@ -29,6 +29,39 @@ fn script(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Coupler's daemon on its socket: to its first subscriber it says, after
+/// so many milliseconds each, whether the headset is on. `stays` later it
+/// dies.
+fn coupler(dir: &Path, says: &[(u64, bool)], stays: Duration) {
+    let sock = dir.join("peers/coupler.sock");
+    let _ = std::fs::remove_file(&sock);
+    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let says = says.to_vec();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, Write};
+        let Ok((mut s, _)) = listener.accept() else {
+            return;
+        };
+        let mut first = String::new();
+        std::io::BufReader::new(s.try_clone().unwrap())
+            .read_line(&mut first)
+            .unwrap();
+        assert_eq!(first.trim(), r#"{"cmd":"subscribe","kind":"watch"}"#);
+        for (after, on) in says {
+            std::thread::sleep(Duration::from_millis(after));
+            let line = format!(
+                r#"{{"id":"arctis-nova-pro","kind":"headset","name":"Arctis Nova Pro Wireless","connected":{on},"battery_percent":72,"charging":false}}"#
+            );
+            if writeln!(s, "{line}").is_err() {
+                return;
+            }
+        }
+        std::thread::sleep(stays);
+        drop(listener);
+        let _ = std::fs::remove_file(&sock);
+    });
 }
 
 const CONFIG: &str = r#"
@@ -123,15 +156,7 @@ impl Desk {
                 dir.join("wpctl.log").display()
             ),
         );
-        script(
-            &bin.join("coupler"),
-            r#"case "$1" in
-  devices) echo '[{"id":"arctis-nova-pro","kind":"headset","name":"Arctis Nova Pro Wireless","connected":false,"battery_percent":null,"charging":null}]' ;;
-  watch) sleep 1
-         echo '{"id":"arctis-nova-pro","kind":"headset","name":"Arctis Nova Pro Wireless","connected":true,"battery_percent":72,"charging":false}'
-         exec sleep 30 ;;
-esac"#,
-        );
+        coupler(&dir, &[(0, false), (1000, true)], Duration::from_secs(30));
         std::fs::write(dir.join("config/config.toml"), config).unwrap();
         before(&dir);
         let daemon = cmd(&dir).arg("daemon").spawn().unwrap();
@@ -532,6 +557,87 @@ fn music_ducks_under_a_voice_stream() {
     );
 }
 
+/// `wpctl` that writes what it was asked, and fails on `what`.
+fn failing_wpctl(dir: &Path, what: &str) {
+    script(
+        &dir.join("bin/wpctl"),
+        &format!(
+            "echo \"$*\" >> '{}'\ncase \"$1\" in {what}) echo 'no such node' >&2; exit 1 ;; esac",
+            dir.join("wpctl.log").display()
+        ),
+    );
+}
+
+#[test]
+fn a_mute_or_pick_that_failed_is_not_said_to_be_done() {
+    let d = Desk::build("fails", "", &[], CONFIG, &|dir| {
+        failing_wpctl(dir, "set-mute|set-default")
+    });
+    let mic = cmd(&d.dir)
+        .args(["mute", "on", "--input"])
+        .output()
+        .unwrap();
+    assert!(!mic.status.success());
+    let err = String::from_utf8_lossy(&mic.stderr);
+    assert!(err.contains("could not mute"), "{err}");
+    assert!(!d.run(&["why"]).contains("you muted it"));
+    let pick = cmd(&d.dir).args(["pick", "agents"]).output().unwrap();
+    assert!(!pick.status.success());
+    assert!(d.run(&["why"]).contains("could not switch"));
+}
+
+#[test]
+fn a_dead_coupler_is_not_believed() {
+    let config = CONFIG.replace("fallback = \"\"", "fallback = \"headsetcontrol\"");
+    let d = Desk::build("dead-coupler", "", &[], &config, &|dir| {
+        script(
+            &dir.join("bin/headsetcontrol"),
+            r#"echo '{"devices":[{"status":"success","battery":{"status":"BATTERY_UNAVAILABLE","level":-1}}]}'"#,
+        );
+        coupler(dir, &[(0, false), (300, true)], Duration::from_millis(1500));
+    });
+    d.wait_for(|| d.run(&["status", "--json"]).contains("\"coupler\""));
+    d.wait_for(|| d.run(&["status", "--json"]).contains("\"fallback\""));
+}
+
+#[test]
+fn a_bar_that_comes_back_hears_the_next_change() {
+    use std::io::{BufRead, BufReader, Write};
+    // No headset: only the volume changes here.
+    let config = CONFIG.replace("present = \"headset\"\n", "");
+    let d = Desk::build("bars", "", &[], &config, &|_| {});
+    let bar = || {
+        let mut s = std::os::unix::net::UnixStream::connect(d.dir.join("run/points.sock")).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(b"{\"cmd\":\"subscribe\",\"kind\":\"bar\"}\n")
+            .unwrap();
+        let mut r = BufReader::new(s);
+        let mut l = String::new();
+        r.read_line(&mut l).unwrap();
+        (r, l)
+    };
+    let (first, line) = bar();
+    assert!(line.contains("Desk"), "{line}");
+    drop(first);
+    // With no bar listening a workspace is muted, and one comes back.
+    d.run(&["mute-workspace", "7"]);
+    let (mut again, line) = bar();
+    assert!(line.contains("\"7\""), "{line}");
+    d.run(&["mute-workspace", "7"]);
+    let mut next = String::new();
+    again.read_line(&mut next).unwrap();
+    assert!(!next.is_empty() && !next.contains("\"7\""), "{next}");
+}
+
+#[test]
+fn a_config_error_is_amber() {
+    let d = Desk::build("broken", "", &[], "[device\n", &|_| {});
+    d.wait_for(|| {
+        let s = d.run(&["status", "--json"]);
+        s.contains("\"amber\"") && s.contains("nothing is routed")
+    });
+}
+
 fn encode_sway_frame(kind: u32, payload: &[u8]) -> Vec<u8> {
     let len = u32::try_from(payload.len()).unwrap();
     let mut frame = Vec::with_capacity(14 + payload.len());
@@ -613,13 +719,7 @@ fn sway_workspace_mute_reacts_to_events() {
             dir.join("wpctl.log").display()
         ),
     );
-    script(
-        &bin.join("coupler"),
-        r#"case "$1" in
-  devices) echo '[{"id":"arctis-nova-pro","kind":"headset","name":"Arctis Nova Pro Wireless","connected":false,"battery_percent":null,"charging":null}]' ;;
-  watch) exec sleep 30 ;;
-esac"#,
-    );
+    coupler(&dir, &[(0, false)], Duration::from_secs(30));
     std::fs::write(dir.join("config/config.toml"), CONFIG).unwrap();
 
     let sock = dir.join("sway.sock");

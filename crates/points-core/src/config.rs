@@ -82,7 +82,8 @@ pub struct Rule {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PresenceConfig {
-    /// The Coupler program, run as `<coupler> watch --json`.
+    /// Whether to hear the headset from Coupler, over its daemon's socket;
+    /// empty for not.
     pub coupler: String,
     /// What to run when Coupler is not there: `headsetcontrol`, or empty
     /// for nothing.

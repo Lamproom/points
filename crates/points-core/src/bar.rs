@@ -15,6 +15,9 @@ pub struct BarLine {
     pub tooltip: String,
     /// The volume, for waybar's `{percentage}`.
     pub percentage: u32,
+    /// The muted workspaces, by id or name, for a bar that marks them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub muted_workspaces: Vec<String>,
 }
 
 pub const SPEAKER: &str = "\u{f04c3}";
@@ -53,6 +56,7 @@ pub fn line(s: &Snapshot, cfg: &crate::config::BarConfig) -> BarLine {
             alt: "amber".into(),
             tooltip: "No output device".into(),
             percentage: 0,
+            muted_workspaces: s.muted_workspaces.clone(),
         };
     };
     let pct = out.percent().unwrap_or(0);
@@ -69,6 +73,7 @@ pub fn line(s: &Snapshot, cfg: &crate::config::BarConfig) -> BarLine {
         alt: s.level.as_str().into(),
         tooltip: tooltip(s),
         percentage: pct,
+        muted_workspaces: s.muted_workspaces.clone(),
     }
 }
 
@@ -121,6 +126,7 @@ pub fn offline() -> BarLine {
         alt: "offline".into(),
         tooltip: "Points is not running".into(),
         percentage: 0,
+        muted_workspaces: vec![],
     }
 }
 

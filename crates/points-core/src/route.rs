@@ -58,6 +58,23 @@ pub fn presence(cfg: &Config, g: &Graph, heard: &Heard) -> Present {
         .collect()
 }
 
+/// Which devices have a node to play to (`true`) or record from (`false`).
+/// Presence is per device, so a headset whose mic shows up first is there
+/// before anything can play on it: rule 1 asks this too.
+pub type Nodes = std::collections::BTreeSet<(String, bool)>;
+
+pub fn nodes(cfg: &Config, g: &Graph) -> Nodes {
+    cfg.device
+        .keys()
+        .flat_map(|key| [(key, true), (key, false)])
+        .filter(|(key, output)| {
+            let class = if *output { Class::Sink } else { Class::Source };
+            node_of(cfg, g, key, class).is_some()
+        })
+        .map(|(key, output)| (key.clone(), output))
+        .collect()
+}
+
 fn route(cfg: &Config, class: Class) -> &[String] {
     match class {
         Class::Sink => &cfg.route.output,
@@ -105,6 +122,8 @@ pub struct Moment<'a> {
     pub cfg: &'a Config,
     pub graph: &'a Graph,
     pub before: &'a Present,
+    /// The nodes that were there before.
+    pub had: &'a Nodes,
     pub now: &'a Present,
     /// The silent sink is the default because you picked it.
     pub picked_silent: bool,
@@ -138,8 +157,9 @@ pub fn decide(m: &Moment, class: Class) -> Option<Move> {
     let was = |k: &str| m.before.get(k).copied().flatten();
     let is = |k: &str| m.now.get(k).copied().flatten();
 
-    // 1. It came on, and it comes first.
-    if was(&want_key) != Some(true) && is(&want_key) == Some(true) {
+    // 1. It came on (or the half of it we need did), and it comes first.
+    let had = m.had.contains(&(want_key.clone(), output));
+    if (was(&want_key) != Some(true) || !had) && is(&want_key) == Some(true) {
         return go(format!("{} on", name(&want_key)));
     }
     // 2. What you were hearing went away (or was off all along).
@@ -294,6 +314,7 @@ input = ["yeti"]
         let m = Moment {
             cfg: &c,
             graph: &g,
+            had: &nodes(&c, &g),
             before: &off,
             now: &on,
             picked_silent: false,
@@ -308,6 +329,7 @@ input = ["yeti"]
         let m = Moment {
             cfg: &c,
             graph: &g,
+            had: &nodes(&c, &g),
             before: &on,
             now: &on,
             picked_silent: false,
@@ -317,6 +339,7 @@ input = ["yeti"]
         let m = Moment {
             cfg: &c,
             graph: &g,
+            had: &nodes(&c, &g),
             before: &on,
             now: &off,
             picked_silent: false,
@@ -341,6 +364,7 @@ input = ["yeti"]
         let m = Moment {
             cfg: &c,
             graph: &g,
+            had: &nodes(&c, &g),
             before: &off,
             now: &off,
             picked_silent: false,
@@ -352,6 +376,7 @@ input = ["yeti"]
         let m = Moment {
             cfg: &c,
             graph: &g,
+            had: &nodes(&c, &g),
             before: &start,
             now: &off,
             picked_silent: false,
@@ -373,6 +398,7 @@ input = ["yeti"]
         let m = Moment {
             cfg: &c,
             graph: &g,
+            had: &nodes(&c, &g),
             before: &before,
             now: &now,
             picked_silent: false,
@@ -384,6 +410,7 @@ input = ["yeti"]
         let m = Moment {
             cfg: &c,
             graph: &g,
+            had: &nodes(&c, &g),
             before: &before_on,
             now: &now,
             picked_silent: false,
@@ -404,6 +431,7 @@ input = ["yeti"]
         let m = Moment {
             cfg: &c,
             graph: &g,
+            had: &nodes(&c, &g),
             before: &p,
             now: &p,
             picked_silent: false,
@@ -416,6 +444,7 @@ input = ["yeti"]
         let m = Moment {
             cfg: &c,
             graph: &g,
+            had: &nodes(&c, &g),
             before: &p,
             now: &p,
             picked_silent: true,
@@ -432,6 +461,7 @@ input = ["yeti"]
         let m = Moment {
             cfg: &c,
             graph: &g,
+            had: &nodes(&c, &g),
             before: &p,
             now: &p,
             picked_silent: false,
@@ -449,6 +479,7 @@ input = ["yeti"]
         let m = Moment {
             cfg: &c,
             graph: &g,
+            had: &nodes(&c, &g),
             before: &p,
             now: &p,
             picked_silent: false,
@@ -483,5 +514,35 @@ input = ["yeti"]
         assert!(fallback_hops(&c, &g, &[desk_n.clone(), arctis_n]).is_empty());
         // A configured default that is gone is rule 4's.
         assert!(fallback_hops(&c, &g, &["gone".into(), "agents_mute".into()]).is_empty());
+    }
+
+    #[test]
+    fn a_headset_whose_mic_shows_up_first_still_takes_the_sound() {
+        let c = Config::parse(
+            "[device.hs]\nsink = [\"hs-out\"]\nsource = [\"hs-in\"]\n\
+             [device.desk]\nsink = [\"desk\"]\n[route]\noutput = [\"hs\", \"desk\"]",
+        )
+        .unwrap();
+        let node = |id: u32, class: &str, name: &str| {
+            json!({"id": id, "type": "PipeWire:Interface:Node",
+                "info": {"props": {"media.class": class, "node.name": name}}})
+        };
+        let mut g = Graph::new();
+        g.apply(&[node(1, "Audio/Sink", "desk")]);
+        set_default(&mut g, "default.audio.sink", "desk");
+        g.apply(&[node(2, "Audio/Source", "hs-in")]);
+        let (before, had) = (presence(&c, &g, &Heard::new()), nodes(&c, &g));
+        assert_eq!(before["hs"], Some(true));
+        g.apply(&[node(3, "Audio/Sink", "hs-out")]);
+        let now = presence(&c, &g, &Heard::new());
+        let m = Moment {
+            cfg: &c,
+            graph: &g,
+            before: &before,
+            had: &had,
+            now: &now,
+            picked_silent: false,
+        };
+        assert_eq!(decide(&m, Class::Sink).map(|m| m.to), Some(3));
     }
 }

@@ -65,7 +65,7 @@ workspace = "5"                  # whatever plays on workspace 5
 to = "tv"
 
 [presence]
-coupler = "coupler"              # run as `coupler watch --json`
+coupler = "coupler"              # hear Coupler's daemon; "" for not
 fallback = "headsetcontrol"      # when Coupler is away; "" for none
 every = 10                       # seconds between fallback probes (10 at least)
 
@@ -107,4 +107,4 @@ namespace = "waybar"             # the bar's layer namespace
 show_volume = true               # show the volume percent beside the device name
 
 [theme]
-# font = "JetBrainsMono Nerd Font 10"
+# font = "JetBrainsMono Nerd Font"   # a family, for the drawer and the pop-up

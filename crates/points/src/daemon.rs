@@ -3,8 +3,10 @@
 //! [`react`] under one lock, which applies the route rules
 //! (`points_core::route`) and the workspace mutes (`points_core::wsmute`),
 //! hands the `wpctl` calls to the worker thread, and sends the bar and the
-//! drawer what changed. Nothing polls: the fallback presence probe is the
-//! one timer, and only while Coupler is away.
+//! drawer what changed. Files are written on a thread of their own, so a
+//! slow disk never holds the lock. PipeWire and the compositor are never
+//! polled; the timers are the fallback presence probe and looking for a
+//! sibling that is away.
 
 use crate::hypr;
 use crate::presence::{self, Heard};
@@ -12,7 +14,7 @@ use crate::pw::{self, Cmd};
 use anyhow::Result;
 use points_core::config::{Config, Presence};
 use points_core::graph::{Class, Graph};
-use points_core::model::{self, Endpoint, LogLine, Snapshot, World};
+use points_core::model::{self, Endpoint, LogLine, Picks, Snapshot, World};
 use points_core::protocol::{Change, Event, Osd, Reply, Request, Session, SubKind, Target};
 use points_core::route::{self, Heard as HeardMap, Moment, Present};
 use points_core::transport::{Listener, Stream};
@@ -20,6 +22,7 @@ use points_core::wsmute::{self, Ledger, Windows};
 use points_core::{journal, now_ms, paths};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -40,14 +43,16 @@ pub struct State {
     windows: Windows,
     ledger: Ledger,
     muted: BTreeSet<String>,
-    /// Apps sent to a device (`points move`, the drawer's chip), by app
-    /// name: the device's `node.name`. Kept in state.json.
-    picks: BTreeMap<String, String>,
+    /// The devices' nodes as of the last decision.
+    had: route::Nodes,
+    /// What Coupler last said before it went away for good, so the same
+    /// word when it is back is not taken for a change.
+    parked: HeardMap,
+    /// Apps sent to a device (`points move`, the drawer's chip). Kept in
+    /// state.json.
+    picks: Picks,
     /// Streams whose arrival was seen, so a pick moves each one once.
     seen: BTreeSet<u32>,
-    /// The route card on screen: its notification id, and the pid of the
-    /// `notify-send` waiting for its action.
-    card: (Option<u32>, Option<u32>),
     /// Logbook records a meeting.
     on_air: bool,
     /// The meeting Timetable says starts soon, for the pre-flight check.
@@ -81,12 +86,18 @@ pub struct State {
     /// Volumes set but not yet seen in the graph, so held keys step from
     /// the last one.
     pending: BTreeMap<u32, (f64, Instant)>,
+    /// Mutes set but not yet seen in the graph, so two quick toggles are
+    /// on and off again.
+    pending_mutes: BTreeMap<u32, (bool, Instant)>,
     /// Workspace mutes sent but not yet seen in the graph, so the next
     /// change does not send (and log) them again.
     sent_mutes: BTreeMap<u32, (bool, Instant)>,
     /// Stream targets sent but not yet seen in the graph: the device's
     /// `node.name`, or `None` for the default.
     sent_targets: BTreeMap<u32, (Option<String>, Instant)>,
+    /// How often each held stream was sent away (or muted) without
+    /// PipeWire ever showing it there.
+    held_sent: BTreeMap<u32, u8>,
     /// Held streams playing for now because you hold to listen.
     listening: BTreeSet<u32>,
     /// Streams let go or sent back because of listening, so that is
@@ -97,17 +108,41 @@ pub struct State {
     /// Whether the connected drawer reports itself open.
     board_open: bool,
     /// A show the drawer has not received yet because it is still starting.
-    pending_event: Option<Event>,
+    pending_show: Option<Event>,
+    /// The last pop-up it has not received yet, and when it was due.
+    pending_osd: Option<(Event, Instant)>,
     board_started: Option<Instant>,
     session: Option<Session>,
     last_bar: String,
     last_snapshot: String,
     next_sub: u64,
+    disk: mpsc::Sender<Disk>,
+}
+
+/// What the disk thread writes, in order.
+enum Disk {
+    Log(LogLine),
+    /// state.json, whole.
+    State(String),
+    /// Answers once everything before it is written.
+    Flush(mpsc::Sender<()>),
+}
+
+/// A call for the worker.
+struct Job {
+    cmd: Cmd,
+    what: String,
+    /// A move Points decided on: tried once more when it fails, since what
+    /// caused it will not happen again.
+    again: bool,
+    /// Told how it went. Dropped unanswered when a later call replaced it.
+    done: Option<mpsc::Sender<Result<(), String>>>,
 }
 
 pub struct Daemon {
     state: Mutex<State>,
-    cmds: mpsc::Sender<(Cmd, String)>,
+    cmds: mpsc::Sender<Job>,
+    cards: mpsc::Sender<Card>,
     /// Number of queued or in-flight worker commands, for graceful exit.
     worker_pending: Arc<(Mutex<usize>, Condvar)>,
     /// Starts `points-board`; off in tests (`POINTS_NO_BOARD=1`).
@@ -194,8 +229,11 @@ fn build_owners(st: &State) -> wsmute::Owners {
     wsmute::owners(pids, &st.windows, &wsmute::Proc)
 }
 
-fn snapshot_with(st: &State, owners: Option<&wsmute::Owners>) -> Snapshot {
-    let log: Vec<LogLine> = st.log.iter().cloned().collect();
+/// `lines`: how much of the log it carries (its tooltip needs one, the
+/// drawer what it shows).
+fn snapshot_with(st: &State, owners: Option<&wsmute::Owners>, lines: usize) -> Snapshot {
+    let skip = st.log.len().saturating_sub(lines);
+    let log: Vec<LogLine> = st.log.iter().skip(skip).cloned().collect();
     let ducked: BTreeSet<u32> = st.ducked.keys().copied().collect();
     model::build(World {
         cfg: &st.cfg,
@@ -204,6 +242,7 @@ fn snapshot_with(st: &State, owners: Option<&wsmute::Owners>) -> Snapshot {
         windows: &st.windows,
         ledger: &st.ledger,
         asked: &st.asked,
+        clearing: &st.clearing,
         stored: &st.stored,
         listening: &st.listening,
         ducked: &ducked,
@@ -221,7 +260,7 @@ fn snapshot_with(st: &State, owners: Option<&wsmute::Owners>) -> Snapshot {
 }
 
 fn snapshot(st: &State) -> Snapshot {
-    snapshot_with(st, None)
+    snapshot_with(st, None, journal::SHOWN)
 }
 
 /// Sends the bar its line and the open drawer a snapshot, each when it changed.
@@ -231,7 +270,7 @@ fn refresh_with(st: &mut State, owners: Option<&wsmute::Owners>) {
     if !want_bar && !want_board {
         return;
     }
-    let snap = snapshot_with(st, owners);
+    let snap = snapshot_with(st, owners, if want_board { journal::SHOWN } else { 1 });
     if want_bar {
         let line =
             serde_json::to_string(&points_core::bar::line(&snap, &st.cfg.bar)).unwrap_or_default();
@@ -265,8 +304,7 @@ fn log(st: &mut State, kind: &str, what: &str, why: &str) {
         what: what.into(),
         why: why.into(),
     };
-    eprintln!("points: {}", journal::render(&line));
-    journal::append(&paths::route_log(), &line);
+    let _ = st.disk.send(Disk::Log(line.clone()));
     st.log.push_back(line);
     while st.log.len() > journal::KEEP {
         st.log.pop_front();
@@ -295,23 +333,154 @@ fn wait_for_worker(pending: &(Mutex<usize>, Condvar), timeout: Duration) -> bool
     *guard == 0
 }
 
-/// Hands a `wpctl` call to the worker, unless this is a dry run.
-fn exec(d: &Shared, cmd: Cmd, what: &str) {
+/// Writes the route log and state.json, off the lock.
+fn disk_thread(rx: mpsc::Receiver<Disk>) {
+    for job in rx {
+        match job {
+            Disk::Log(line) => {
+                eprintln!("points: {}", journal::render(&line));
+                journal::append(&paths::route_log(), &line);
+            }
+            Disk::State(text) => {
+                let path = paths::state_file();
+                if let Some(dir) = path.parent() {
+                    let _ = paths::private_dir(dir);
+                }
+                let tmp = path.with_extension("tmp");
+                let done = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path));
+                if let Err(e) = done {
+                    eprintln!("points: cannot save {}: {e}", path.display());
+                }
+            }
+            Disk::Flush(tx) => {
+                let _ = tx.send(());
+            }
+        }
+    }
+}
+
+/// Waits (at most a second, and never under the lock) until what was
+/// logged and saved so far is on disk.
+fn flush(d: &Shared) {
+    let (tx, rx) = mpsc::channel();
+    let _ = d.lock().disk.send(Disk::Flush(tx));
+    let _ = rx.recv_timeout(Duration::from_secs(1));
+}
+
+fn queue(d: &Shared, job: Job) {
     if d.dry {
-        eprintln!("points: dry run, not {what}: {cmd:?}");
+        eprintln!("points: dry run, not {}: {:?}", job.what, job.cmd);
         return;
     }
     worker_mark(&d.worker_pending, 1);
-    if d.cmds.send((cmd, what.to_string())).is_err() {
+    if d.cmds.send(job).is_err() {
         worker_mark(&d.worker_pending, -1);
     }
+}
+
+/// Hands a `wpctl` call to the worker, unless this is a dry run.
+fn exec(d: &Shared, cmd: Cmd, what: &str) {
+    queue(
+        d,
+        Job {
+            cmd,
+            what: what.into(),
+            again: false,
+            done: None,
+        },
+    );
+}
+
+/// [`exec`] for a move Points decided on.
+fn exec_move(d: &Shared, cmd: Cmd, what: &str) {
+    queue(
+        d,
+        Job {
+            cmd,
+            what: what.into(),
+            again: true,
+            done: None,
+        },
+    );
+}
+
+/// [`exec`], and how it went, for [`outcome`] once the lock is dropped.
+fn exec_asked(d: &Shared, cmd: Cmd, what: &str) -> mpsc::Receiver<Result<(), String>> {
+    let (tx, rx) = mpsc::channel();
+    queue(
+        d,
+        Job {
+            cmd,
+            what: what.into(),
+            again: false,
+            done: Some(tx),
+        },
+    );
+    rx
+}
+
+/// How a call went, within the 5 seconds a client waits. One a later call
+/// replaced (or a dry run) counts as done.
+fn outcome(rx: mpsc::Receiver<Result<(), String>>) -> Result<(), String> {
+    match rx.recv_timeout(Duration::from_secs(4)) {
+        Ok(r) => r,
+        Err(mpsc::RecvTimeoutError::Disconnected) => Ok(()),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err("PipeWire did not answer in time".into()),
+    }
+}
+
+/// A call failed: forget what was assumed of it, and say so where the
+/// change itself was said.
+fn failed(d: &Shared, cmd: &Cmd, why: &str) {
+    let mut st = d.lock();
+    let (id, kind, note) = match cmd {
+        Cmd::Default(id, class) => {
+            if st.moved.get(class).is_some_and(|(to, _)| to == id) {
+                st.moved.remove(class);
+            }
+            let kind = if *class == Class::Sink { "out" } else { "in" };
+            (*id, kind, "could not switch to it")
+        }
+        Cmd::Mute(id, on) => {
+            st.pending_mutes.remove(id);
+            let note = if *on {
+                "could not mute it"
+            } else {
+                "could not unmute it"
+            };
+            (*id, "mute", note)
+        }
+        Cmd::Target(id, _) => (*id, "move", "could not move it"),
+        Cmd::Volume(id, _) => {
+            st.pending.remove(id);
+            return;
+        }
+        Cmd::DefaultHop(_) => return,
+    };
+    // An app that quit first is no news.
+    let Some(n) = st.graph.nodes.get(&id) else {
+        return;
+    };
+    let ep = n
+        .class
+        .filter(|c| matches!(c, Class::Sink | Class::Source))
+        .map(|c| model::endpoint_for(&st.cfg, &st.graph, &st.present, n, c));
+    let name = match &ep {
+        Some(e) => e.label.clone(),
+        None => n.app_name().to_string(),
+    };
+    log(&mut st, kind, &name, &format!("{note}: {why}"));
+    if let Some(e) = ep {
+        osd(d, &mut st, osd_for(&e, note));
+    }
+    refresh(&mut st);
 }
 
 /// The pop-up, to the drawer process (started when none is connected).
 fn osd(d: &Shared, st: &mut State, osd: Osd) {
     let ev = Event::Osd { osd };
     if broadcast(&mut st.boards, &event_line(&ev)) == 0 {
-        st.pending_event = Some(ev);
+        st.pending_osd = Some((ev, Instant::now()));
         start_board(d, st);
     }
 }
@@ -335,6 +504,7 @@ fn react(d: &Shared, st: &mut State) {
             // The start: what the graph says, with nothing heard yet, so
             // Coupler's first word is a change.
             st.present = route::presence(&st.cfg, &st.graph, &HeardMap::new());
+            st.had = route::nodes(&st.cfg, &st.graph);
         }
         let mut card_sent = false;
         for class in [Class::Sink, Class::Source] {
@@ -342,6 +512,7 @@ fn react(d: &Shared, st: &mut State) {
                 cfg: &st.cfg,
                 graph: &st.graph,
                 before: &st.present,
+                had: &st.had,
                 now: &now,
                 picked_silent: st.picked_silent,
             };
@@ -367,7 +538,7 @@ fn react(d: &Shared, st: &mut State) {
                 st.picked_silent = false;
             }
             log(st, if output { "out" } else { "in" }, &mv.label, &mv.why);
-            exec(
+            exec_move(
                 d,
                 Cmd::Default(mv.to, class),
                 &format!("moving to {}", mv.label),
@@ -382,6 +553,7 @@ fn react(d: &Shared, st: &mut State) {
             }
         }
         st.present = now;
+        st.had = route::nodes(&st.cfg, &st.graph);
         if first && st.on_air {
             meeting_route(d, st, true);
         }
@@ -436,7 +608,7 @@ fn meeting_route(d: &Shared, st: &mut State, on: bool) {
                 card_sent = true;
             }
             log(st, kind, &label, "a meeting is on air");
-            exec(
+            exec_move(
                 d,
                 Cmd::Default(id, class),
                 &format!("moving to {label} for the meeting"),
@@ -468,7 +640,7 @@ fn meeting_route(d: &Shared, st: &mut State, on: bool) {
             let label = route::short(&st.cfg, key, Some(node));
             st.moved.insert(class, (id, Instant::now()));
             log(st, kind, &label, "the meeting is over");
-            exec(
+            exec_move(
                 d,
                 Cmd::Default(id, class),
                 &format!("moving back to {label}"),
@@ -484,12 +656,21 @@ fn back_to(st: &State, class: Class) -> Option<(String, String)> {
     Some((n.name.clone(), route::short(&st.cfg, key, Some(n))))
 }
 
+/// A route change to tell as a notification.
+struct Card {
+    program: String,
+    output: bool,
+    label: String,
+    why: String,
+    /// Where "Back to" goes: the node's name and its short name.
+    back: Option<(String, String)>,
+}
+
 /// A route change as a notification card (Telegraph's drawer keeps it),
-/// with "Back to Desk" when there was somewhere to go back to. One card at
-/// a time: each replaces the last, whose undo would be stale.
+/// with "Back to Desk" when there was somewhere to go back to.
 fn card(
     d: &Shared,
-    st: &mut State,
+    st: &State,
     class: Class,
     label: &str,
     why: &str,
@@ -498,82 +679,108 @@ fn card(
     if !st.cfg.cards.route || d.dry {
         return;
     }
-    if let (_, Some(pid)) = st.card {
-        // SAFETY: a signal to the notify-send this daemon started.
-        unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGTERM);
-        }
-    }
-    let output = class == Class::Sink;
-    let mut cmd = std::process::Command::new(&st.cfg.cards.program);
-    cmd.args(["--app-name=Points", "--urgency=low", "--print-id"])
-        .arg(format!(
-            "--icon={}",
-            if output {
-                "audio-speakers"
-            } else {
-                "audio-input-microphone"
+    let _ = d.cards.send(Card {
+        program: st.cfg.cards.program.clone(),
+        output: class == Class::Sink,
+        label: label.into(),
+        why: why.into(),
+        back,
+    });
+}
+
+/// Sends the cards, off the lock. One at a time: each replaces the last,
+/// whose undo would be stale.
+fn card_thread(d: Shared, rx: mpsc::Receiver<Card>) {
+    // The card on screen: its notification id, and the pid of the
+    // `notify-send` waiting for its action.
+    let shown: Arc<Mutex<(Option<u32>, Option<u32>)>> = Arc::default();
+    let on = |s: &Mutex<(Option<u32>, Option<u32>)>| *s.lock().unwrap_or_else(|e| e.into_inner());
+    for c in rx {
+        let (id, pid) = on(&shown);
+        if let Some(pid) = pid {
+            // SAFETY: a signal to the notify-send this daemon started.
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGTERM);
             }
-        ))
-        .arg("--hint=string:category:device");
-    if let (Some(id), _) = st.card {
-        cmd.arg(format!("--replace-id={id}"));
-    }
-    if let Some((_, back_label)) = &back {
-        cmd.arg(format!("--action=undo=Back to {back_label}"));
-    }
-    let title = format!("{} {label}", if output { "Sound on" } else { "Mic on" });
-    cmd.arg(title).arg(why);
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("points: cannot send a card: {e}");
-            return;
         }
-    };
-    st.card.1 = Some(child.id());
-    let Some(out) = child.stdout.take() else {
-        return;
-    };
-    let dd = d.clone();
-    let pid = child.id();
-    std::thread::spawn(move || {
-        for line in BufReader::new(out).lines() {
-            let Ok(line) = line else {
-                break;
-            };
-            let line = line.trim();
-            let mut st = dd.lock();
-            if let Ok(id) = line.parse::<u32>() {
-                st.card.0 = Some(id);
-            } else if line == "undo"
-                && let Some((name, _)) = &back
-            {
-                let snap = snapshot(&st);
-                let list = if output { &snap.outputs } else { &snap.inputs };
-                match list.iter().find(|e| e.name == *name).cloned() {
-                    Some(e) => set_default(&dd, &mut st, &e, !output, "you put it back"),
-                    None => {
-                        let what = name.clone();
-                        log(
-                            &mut st,
-                            if output { "out" } else { "in" },
-                            &what,
-                            "cannot put it back: it is gone",
-                        );
-                    }
+        let mut cmd = std::process::Command::new(&c.program);
+        cmd.args(["--app-name=Points", "--urgency=low", "--print-id"])
+            .arg(format!(
+                "--icon={}",
+                if c.output {
+                    "audio-speakers"
+                } else {
+                    "audio-input-microphone"
+                }
+            ))
+            .arg("--hint=string:category:device");
+        if let Some(id) = id {
+            cmd.arg(format!("--replace-id={id}"));
+        }
+        if let Some((_, back_label)) = &c.back {
+            cmd.arg(format!("--action=undo=Back to {back_label}"));
+        }
+        let title = format!(
+            "{} {}",
+            if c.output { "Sound on" } else { "Mic on" },
+            c.label
+        );
+        cmd.arg(title).arg(&c.why);
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("points: cannot send a card: {e}");
+                continue;
+            }
+        };
+        let pid = child.id();
+        shown.lock().unwrap_or_else(|e| e.into_inner()).1 = Some(pid);
+        let Some(out) = child.stdout.take() else {
+            continue;
+        };
+        let (d, shown) = (d.clone(), shown.clone());
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines() {
+                let Ok(line) = line else {
+                    break;
+                };
+                let line = line.trim();
+                if let Ok(id) = line.parse::<u32>() {
+                    shown.lock().unwrap_or_else(|e| e.into_inner()).0 = Some(id);
+                } else if line == "undo"
+                    && let Some((name, _)) = &c.back
+                {
+                    put_back(&d, c.output, name);
                 }
             }
+            let _ = child.wait();
+            let mut s = shown.lock().unwrap_or_else(|e| e.into_inner());
+            if s.1 == Some(pid) {
+                s.1 = None;
+            }
+        });
+    }
+}
+
+/// A card's "Back to": makes `name` the default again.
+fn put_back(d: &Shared, output: bool, name: &str) {
+    let mut st = d.lock();
+    let snap = snapshot(&st);
+    let list = if output { &snap.outputs } else { &snap.inputs };
+    match list.iter().find(|e| e.name == name).cloned() {
+        Some(e) => {
+            set_default(d, &mut st, &e, !output, "you put it back");
         }
-        let _ = child.wait();
-        let mut st = dd.lock();
-        if st.card.1 == Some(pid) {
-            st.card.1 = None;
-        }
-    });
+        None => log(
+            &mut st,
+            if output { "out" } else { "in" },
+            name,
+            "cannot put it back: it is gone",
+        ),
+    }
 }
 
 /// Logbook's bar lines: a meeting on air is one with the class `meeting`.
@@ -672,7 +879,9 @@ fn apply_rules(d: &Shared, st: &mut State, owners: &wsmute::Owners) {
         .filter(|n| {
             !st.ledger.ours.contains(&n.id)
                 && !st.listening.contains(&n.id)
-                && !st.picks.contains_key(n.app_name())
+                && !st
+                    .picks
+                    .contains_key(&(n.is(Class::Capture), n.app_name().to_string()))
         })
         .map(|n| rules::Seen {
             id: n.id,
@@ -745,14 +954,11 @@ fn follow_picks(d: &Shared, st: &mut State) {
             continue;
         }
         let n = &st.graph.nodes[id];
-        let Some(name) = st.picks.get(n.app_name()) else {
+        let capture = n.is(Class::Capture);
+        let Some(name) = st.picks.get(&(capture, n.app_name().to_string())) else {
             continue;
         };
-        let class = if n.is(Class::Capture) {
-            Class::Source
-        } else {
-            Class::Sink
-        };
+        let class = if capture { Class::Source } else { Class::Sink };
         let Some(dev) = st.graph.by_name(class, name) else {
             continue;
         };
@@ -788,6 +994,19 @@ fn guard_fallbacks(d: &Shared, st: &mut State) {
         .guarded
         .is_some_and(|t| t.elapsed() < Duration::from_secs(30))
     {
+        return;
+    }
+    // The hops end on the default WirePlumber's file names. Just after a
+    // move that is still the old one, and would undo it.
+    let conf = st.wp_stack.first();
+    let elsewhere = st.moved.get(&Class::Sink).is_some_and(|(to, at)| {
+        at.elapsed() < Duration::from_secs(10) && st.graph.nodes.get(to).map(|n| &n.name) != conf
+    });
+    let unsaved = st
+        .graph
+        .configured(Class::Sink)
+        .is_some_and(|live| Some(live) != conf.map(String::as_str));
+    if elsewhere || unsaved {
         return;
     }
     let hops: Vec<(u32, String)> = route::fallback_hops(&st.cfg, &st.graph, &st.wp_stack)
@@ -914,12 +1133,16 @@ fn unmute_stored(d: &Shared, app: &str) -> Reply {
         log(&mut st, "mute", &entry.value, &why);
         refresh(&mut st);
     });
-    Reply::said(format!("{name} will start unmuted"))
+    refresh(&mut d.lock());
+    Reply::said(format!("clearing {name}'s stored mute"))
 }
 
 /// The silent stream that clears one stored mute. See [`unmute_stored`].
 fn clear_stored(d: &Shared, entry: &points_core::wpstate::Stored) -> Result<(), String> {
-    let tag = format!("points-clear-{}", std::process::id());
+    // One name per job: two at once would each find the other's stream.
+    static JOB: AtomicU32 = AtomicU32::new(0);
+    let job = JOB.fetch_add(1, Ordering::Relaxed);
+    let tag = format!("points-clear-{}-{job}", std::process::id());
     let quote = |v: &str| format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""));
     let props = format!(
         "{{ {}={} node.name={} media.name=\"Points clearing a stored mute\" }}",
@@ -1016,13 +1239,21 @@ fn wireplumber_thread(d: Shared) {
             react(d, &mut st);
         }
     };
-    read(&d);
-    let why = crate::watch::dir(&dir, |name| {
-        if name == "default-nodes" || name == "stream-properties" {
-            read(&d);
+    // On a first login the folder may not be there yet.
+    let mut said = false;
+    loop {
+        read(&d);
+        let why = crate::watch::dir(&dir, |name| {
+            if name == "default-nodes" || name == "stream-properties" {
+                read(&d);
+            }
+        });
+        if !said {
+            said = true;
+            eprintln!("points: not watching WirePlumber's state, trying every 30s: {why}");
         }
-    });
-    eprintln!("points: not watching WirePlumber's state: {why}");
+        std::thread::sleep(Duration::from_secs(30));
+    }
 }
 
 /// How muted workspaces hold their apps now: sent to the silent sink when
@@ -1036,11 +1267,35 @@ fn hold(st: &State) -> wsmute::Hold {
         .unwrap_or(wsmute::Hold::Mute)
 }
 
+/// Whether to hold a stream (again), and whether it is the first try. One
+/// that PipeWire never shows held is tried twice, not on every change.
+fn hold_again(st: &mut State, id: u32) -> Option<bool> {
+    let tries = st.held_sent.entry(id).or_insert(0);
+    if *tries >= 2 {
+        return None;
+    }
+    *tries += 1;
+    Some(*tries == 1)
+}
+
 fn mute_workspaces(d: &Shared, st: &mut State, owners: &wsmute::Owners) {
     let fresh = |at: &Instant| at.elapsed() < Duration::from_millis(1500);
     st.sent_mutes.retain(|_, (_, at)| fresh(at));
     st.sent_targets.retain(|_, (_, at)| fresh(at));
     let hold = hold(st);
+    // Held where it should be: the next time it is not is news again.
+    let there: Vec<u32> = st
+        .graph
+        .of(Class::Playback)
+        .filter(|n| match &hold {
+            wsmute::Hold::Send(sink) => st.graph.target(n).is_some_and(|t| t.name == *sink),
+            wsmute::Hold::Mute => st.graph.level(n).is_some_and(|l| l.mute),
+        })
+        .map(|n| n.id)
+        .collect();
+    for id in there {
+        st.held_sent.remove(&id);
+    }
     let streams: Vec<wsmute::Stream> = st
         .graph
         .of(Class::Playback)
@@ -1077,6 +1332,8 @@ fn mute_workspaces(d: &Shared, st: &mut State, owners: &wsmute::Owners) {
         &st.listening,
         &mut st.ledger,
     );
+    let ours = &st.ledger.ours;
+    st.held_sent.retain(|id, _| ours.contains(id));
     let sink_label = match &hold {
         wsmute::Hold::Send(name) => {
             let key = st.cfg.device_for(name, true);
@@ -1087,8 +1344,13 @@ fn mute_workspaces(d: &Shared, st: &mut State, owners: &wsmute::Owners) {
     for a in acts {
         match a {
             wsmute::Act::Mute { id, app } => {
+                let Some(first) = hold_again(st, id) else {
+                    continue;
+                };
                 st.sent_mutes.insert(id, (true, Instant::now()));
-                log(st, "mute", &app, "on a muted workspace");
+                if first {
+                    log(st, "mute", &app, "on a muted workspace");
+                }
                 exec(d, Cmd::Mute(id, true), &format!("muting {app}"));
             }
             wsmute::Act::Unmute { id, app } => {
@@ -1097,9 +1359,12 @@ fn mute_workspaces(d: &Shared, st: &mut State, owners: &wsmute::Owners) {
                 exec(d, Cmd::Mute(id, false), &format!("unmuting {app}"));
             }
             wsmute::Act::Send { id, app, to } => {
+                let Some(first) = hold_again(st, id) else {
+                    continue;
+                };
                 st.sent_targets
                     .insert(id, (Some(to.clone()), Instant::now()));
-                if !st.quiet.remove(&id) {
+                if !st.quiet.remove(&id) && first {
                     log(
                         st,
                         "ws",
@@ -1122,7 +1387,7 @@ fn mute_workspaces(d: &Shared, st: &mut State, owners: &wsmute::Owners) {
                     );
                 }
                 // Back where you sent the app, else to the default.
-                let to = st.picks.get(&app).cloned();
+                let to = st.picks.get(&(false, app.clone())).cloned();
                 exec(d, Cmd::Target(id, to), &format!("letting {app} go"));
             }
         }
@@ -1173,9 +1438,13 @@ struct Saved {
     muted_workspaces: Option<Vec<String>>,
     #[serde(default)]
     muted_apps: BTreeSet<String>,
-    /// Apps sent to a device: app name to `node.name`.
+    /// Apps sent to a device: app name to `node.name`. Until 0.5 this held
+    /// recording apps' inputs too.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     app_outputs: BTreeMap<String, String>,
+    /// Recording apps sent to an input.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    app_inputs: BTreeMap<String, String>,
     /// Apps muted through Points at your word.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     asked_mutes: BTreeSet<String>,
@@ -1184,23 +1453,44 @@ struct Saved {
     ducked_apps: points_core::duck::Owed,
 }
 
-fn save_state(st: &State) {
-    let path = paths::state_file();
-    if let Some(dir) = path.parent() {
-        let _ = paths::private_dir(dir);
+impl Saved {
+    /// The picks, with an input an older Points kept among the outputs put
+    /// where it belongs.
+    fn picks(&self, cfg: &Config) -> Picks {
+        let is_input = |node: &str| {
+            node.starts_with("alsa_input.")
+                || node.starts_with("bluez_input.")
+                || (cfg.device_for(node, false).is_some() && cfg.device_for(node, true).is_none())
+        };
+        let mut picks = Picks::new();
+        for (app, node) in &self.app_outputs {
+            picks.insert((is_input(node), app.clone()), node.clone());
+        }
+        for (app, node) in &self.app_inputs {
+            picks.insert((true, app.clone()), node.clone());
+        }
+        picks
     }
+}
+
+fn save_state(st: &State) {
+    let side = |input: bool| {
+        st.picks
+            .iter()
+            .filter(|((i, _), _)| *i == input)
+            .map(|((_, app), node)| (app.clone(), node.clone()))
+            .collect()
+    };
     let saved = Saved {
         muted_workspaces: Some(st.muted.iter().cloned().collect()),
         muted_apps: st.ledger.apps.clone(),
-        app_outputs: st.picks.clone(),
+        app_outputs: side(false),
+        app_inputs: side(true),
         asked_mutes: st.asked.clone(),
         ducked_apps: st.owed.clone(),
     };
-    let tmp = path.with_extension("tmp");
-    if let Ok(text) = serde_json::to_string_pretty(&saved)
-        && std::fs::write(&tmp, text).is_ok()
-    {
-        let _ = std::fs::rename(&tmp, &path);
+    if let Ok(text) = serde_json::to_string_pretty(&saved) {
+        let _ = st.disk.send(Disk::State(text));
     }
 }
 
@@ -1270,19 +1560,19 @@ fn start_board(d: &Shared, st: &mut State) {
             std::path::PathBuf::from(dir).join("bar-anchor"),
         );
     }
-    if let Ok(f) = paths::open_log(&paths::board_log())
-        && let Ok(f2) = f.try_clone()
-    {
-        cmd.stdout(f).stderr(f2);
-    }
-    match cmd.spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
+    std::thread::spawn(move || {
+        if let Ok(f) = paths::open_log(&paths::board_log())
+            && let Ok(f2) = f.try_clone()
+        {
+            cmd.stdout(f).stderr(f2);
         }
-        Err(e) => eprintln!("points: cannot start {}: {e}", bin.to_string_lossy()),
-    }
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let _ = child.wait();
+            }
+            Err(e) => eprintln!("points: cannot start {}: {e}", bin.to_string_lossy()),
+        }
+    });
 }
 
 /// Delivers a show or toggle to the drawer, starting it when none is
@@ -1314,7 +1604,7 @@ fn to_board(d: &Shared, st: &mut State, ev: Event, session: Option<Session>) {
     if matches!(show, Event::Hide) {
         return;
     }
-    st.pending_event = Some(show);
+    st.pending_show = Some(show);
     st.board_started = None;
     start_board(d, st);
 }
@@ -1330,7 +1620,13 @@ fn subscribe(d: &Shared, kind: SubKind, w: Stream) -> Option<u64> {
                 snapshot: Box::new(snapshot(&st)),
             });
             let mut ok = sub.send(&snap_ev);
-            if let Some(p) = st.pending_event.take() {
+            if let Some(p) = st.pending_show.take() {
+                ok &= sub.send(&event_line(&p));
+            }
+            // A pop-up from a while ago would be out of date.
+            if let Some((p, at)) = st.pending_osd.take()
+                && at.elapsed() < Duration::from_secs(3)
+            {
                 ok &= sub.send(&event_line(&p));
             }
             ok.then(|| {
@@ -1341,7 +1637,16 @@ fn subscribe(d: &Shared, kind: SubKind, w: Stream) -> Option<u64> {
         SubKind::Bar => {
             let line = serde_json::to_string(&points_core::bar::line(&snapshot(&st), &st.cfg.bar))
                 .unwrap_or_default();
-            sub.send(&line).then(|| st.bars.push(sub))?;
+            if !sub.send(&line) {
+                return None;
+            }
+            // `last_bar` is what every bar shows. While none listened it
+            // went stale, and a later change back to it would go unsaid.
+            if line != st.last_bar {
+                broadcast(&mut st.bars, &line);
+                st.last_bar = line;
+            }
+            st.bars.push(sub);
         }
     }
     Some(id)
@@ -1361,6 +1666,7 @@ fn retire(d: &Shared) -> ! {
         broadcast(&mut st.boards, &event_line(&Event::Quit));
     }
     let _ = wait_for_worker(&d.worker_pending, Duration::from_secs(3));
+    flush(d);
     if let Some(left) = Duration::from_millis(200).checked_sub(started.elapsed()) {
         std::thread::sleep(left);
     }
@@ -1368,7 +1674,7 @@ fn retire(d: &Shared) -> ! {
 }
 
 /// What a volume or mute request acts on: its id, its name, its volume
-/// (a pending one first), whether it is muted, and the endpoint when it is
+/// and whether it is muted (pending ones first), and the endpoint when it is
 /// a device rather than an app.
 #[derive(Debug)]
 struct Resolved {
@@ -1426,6 +1732,10 @@ fn resolve(st: &State, target: Target) -> Result<Resolved, String> {
         Some((v, at)) if at.elapsed() < Duration::from_millis(1500) => Some(*v),
         _ => vol,
     };
+    let muted = match st.pending_mutes.get(&id) {
+        Some((m, at)) if at.elapsed() < Duration::from_millis(1500) => *m,
+        _ => muted,
+    };
     Ok(Resolved {
         id,
         name,
@@ -1457,6 +1767,7 @@ fn volume(d: &Shared, target: Target, change: Change, show: bool) -> Reply {
     // A key that turns it up while muted means "I want to hear it".
     let unmute = muted && matches!(change, Change::Step { by } if by > 0);
     if unmute {
+        st.pending_mutes.insert(id, (false, Instant::now()));
         exec(d, Cmd::Mute(id, false), &format!("unmuting {name}"));
     }
     if show && let Some(e) = ep {
@@ -1483,7 +1794,15 @@ fn mute(d: &Shared, target: Target, on: Option<bool>, show: bool) -> Reply {
         Err(e) => return Reply::err(e),
     };
     let on = on.unwrap_or(!muted);
-    exec(d, Cmd::Mute(id, on), &format!("muting {name}"));
+    st.pending_mutes.insert(id, (on, Instant::now()));
+    let done = exec_asked(d, Cmd::Mute(id, on), &format!("muting {name}"));
+    drop(st);
+    // Never say a mic is muted before it is.
+    if let Err(e) = outcome(done) {
+        let what = if on { "mute" } else { "unmute" };
+        return Reply::err(format!("could not {what} {name}: {e}"));
+    }
+    let mut st = d.lock();
     // An app's mute WirePlumber keeps for its next stream: in the ledger,
     // so the drawer can say it was you.
     if ep.is_none() {
@@ -1503,6 +1822,7 @@ fn mute(d: &Shared, target: Target, on: Option<bool>, show: bool) -> Reply {
             &name,
             if on { "you muted it" } else { "you unmuted it" },
         );
+        refresh(&mut st);
     }
     if show && let Some(e) = ep {
         let o = Osd {
@@ -1528,11 +1848,26 @@ fn pick(d: &Shared, input: bool, name: &str) -> Reply {
         ));
     };
     let e = e.clone();
-    set_default(d, &mut st, &e, input, "you picked it");
-    Reply::said(e.label)
+    let done = set_default(d, &mut st, &e, input, "you picked it");
+    drop(st);
+    switched(e.label, done)
 }
 
-fn set_default(d: &Shared, st: &mut State, e: &Endpoint, input: bool, why: &str) {
+/// The reply to a pick, once PipeWire took it.
+fn switched(label: String, done: mpsc::Receiver<Result<(), String>>) -> Reply {
+    match outcome(done) {
+        Ok(()) => Reply::said(label),
+        Err(e) => Reply::err(format!("could not switch to {label}: {e}")),
+    }
+}
+
+fn set_default(
+    d: &Shared,
+    st: &mut State,
+    e: &Endpoint,
+    input: bool,
+    why: &str,
+) -> mpsc::Receiver<Result<(), String>> {
     let class = if input { Class::Source } else { Class::Sink };
     st.before_meeting.remove(&class);
     st.moved.insert(class, (e.id, Instant::now()));
@@ -1540,7 +1875,7 @@ fn set_default(d: &Shared, st: &mut State, e: &Endpoint, input: bool, why: &str)
         st.picked_silent = e.silent;
     }
     log(st, if input { "in" } else { "out" }, &e.label, why);
-    exec(
+    let done = exec_asked(
         d,
         Cmd::Default(e.id, class),
         &format!("picking {}", e.label),
@@ -1554,6 +1889,7 @@ fn set_default(d: &Shared, st: &mut State, e: &Endpoint, input: bool, why: &str)
         }
         osd(d, st, osd_for(e, &note));
     }
+    done
 }
 
 /// The next present output (or input) after the default, skipping silent
@@ -1571,8 +1907,9 @@ fn cycle(d: &Shared, input: bool) -> Reply {
     }
     let at = usable.iter().position(|e| e.default);
     let next = usable[at.map(|i| (i + 1) % usable.len()).unwrap_or(0)].clone();
-    set_default(d, &mut st, &next, input, "you switched to it");
-    Reply::said(next.label)
+    let done = set_default(d, &mut st, &next, input, "you switched to it");
+    drop(st);
+    switched(next.label, done)
 }
 
 /// Sends one app's stream to a device, or back to the default, and
@@ -1593,7 +1930,7 @@ fn move_stream(d: &Shared, app: &str, to: Option<&str>) -> Reply {
         .map(str::trim)
         .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("default"));
     let Some(to) = to else {
-        st.picks.remove(&a.app);
+        st.picks.remove(&(a.capture, a.app.clone()));
         save_state(&st);
         log(&mut st, "move", &a.app, "you let it follow the default");
         exec(d, Cmd::Target(a.id, None), &format!("moving {}", a.app));
@@ -1613,7 +1950,7 @@ fn move_stream(d: &Shared, app: &str, to: Option<&str>) -> Reply {
             names.join(", ")
         ));
     };
-    st.picks.insert(a.app.clone(), e.name.clone());
+    st.picks.insert((a.capture, a.app.clone()), e.name.clone());
     save_state(&st);
     log(
         &mut st,
@@ -1693,6 +2030,15 @@ fn handle(d: Shared, stream: Stream) {
                 continue;
             }
         };
+        let saves = matches!(
+            req,
+            Request::Mute { .. }
+                | Request::Pick { .. }
+                | Request::Cycle { .. }
+                | Request::Move { .. }
+                | Request::Unmute { .. }
+                | Request::MuteWorkspace { .. }
+        );
         let mut reply = match req {
             Request::Ping => Reply {
                 version: Some(points_core::version()),
@@ -1758,7 +2104,7 @@ fn handle(d: Shared, stream: Stream) {
             }
             Request::Hide => {
                 let mut st = d.lock();
-                st.pending_event = None;
+                st.pending_show = None;
                 broadcast(&mut st.boards, &event_line(&Event::Hide));
                 Reply::ok()
             }
@@ -1775,6 +2121,9 @@ fn handle(d: Shared, stream: Stream) {
             Request::Unmute { app } => unmute_stored(&d, &app),
             Request::MuteWorkspace { workspace } => mute_workspace(&d, workspace),
         };
+        if saves {
+            flush(&d);
+        }
         reply.stale |= paths::exe_replaced();
         if !send_line(
             &mut writer,
@@ -1800,31 +2149,60 @@ fn supersedes(older: &Cmd, newer: &Cmd) -> bool {
 /// Drains immediately available pending commands after `first`, keeping only
 /// the latest command for each independent target/property, and returns the
 /// total number of dequeued entries.
-fn drain_coalesced(
-    first: (Cmd, String),
-    rx: &mpsc::Receiver<(Cmd, String)>,
-) -> (Vec<(Cmd, String)>, usize) {
+fn drain_coalesced(first: Job, rx: &mpsc::Receiver<Job>) -> (Vec<Job>, usize) {
     let mut batch = vec![first];
     let mut drained = 1;
     while let Ok(next) = rx.try_recv() {
         drained += 1;
-        batch.retain(|(older, _)| !supersedes(older, &next.0));
+        batch.retain(|older| !supersedes(&older.cmd, &next.cmd));
         batch.push(next);
     }
     (batch, drained)
 }
 
 /// Runs `wpctl` calls one at a time, off the lock.
-fn worker(rx: mpsc::Receiver<(Cmd, String)>, pending: Arc<(Mutex<usize>, Condvar)>) {
+fn worker(d: Shared, rx: mpsc::Receiver<Job>) {
     while let Ok(first) = rx.recv() {
         let (batch, drained) = drain_coalesced(first, &rx);
-        for (cmd, what) in batch {
-            if let Err(e) = pw::run(&cmd) {
-                eprintln!("points: {what}: {e}");
+        for job in batch {
+            let mut went = pw::run(&job.cmd);
+            if job.again && went.is_err() {
+                std::thread::sleep(Duration::from_millis(300));
+                went = pw::run(&job.cmd);
+            }
+            if let Err(e) = &went {
+                eprintln!("points: {}: {e}", job.what);
+                failed(&d, &job.cmd, e);
+            }
+            if let Some(done) = job.done {
+                let _ = done.send(went);
             }
         }
-        worker_mark(&pending, -(drained as isize));
+        worker_mark(&d.worker_pending, -(drained as isize));
     }
+}
+
+/// PipeWire went away. What it says next is a new graph, where an old id
+/// can be something else.
+fn forget_graph(st: &mut State) {
+    st.live = false;
+    st.live_since = None;
+    st.graph = Graph::new();
+    st.present.clear();
+    st.had.clear();
+    st.ledger.ours.clear();
+    st.seen.clear();
+    st.said.clear();
+    // Their volumes stay owed by app name.
+    st.ducked.clear();
+    st.moved.clear();
+    st.pending.clear();
+    st.pending_mutes.clear();
+    st.sent_mutes.clear();
+    st.sent_targets.clear();
+    st.held_sent.clear();
+    st.listening.clear();
+    st.quiet.clear();
 }
 
 fn graph_thread(d: Shared) {
@@ -1844,10 +2222,7 @@ fn graph_thread(d: Shared) {
         eprintln!("points: {why}; reading PipeWire again in 2s");
         {
             let mut st = d.lock();
-            st.live = false;
-            st.live_since = None;
-            st.graph = Graph::new();
-            st.present.clear();
+            forget_graph(&mut st);
             refresh(&mut st);
         }
         std::thread::sleep(Duration::from_secs(2));
@@ -1876,6 +2251,20 @@ fn windows_thread(d: Shared) {
     }
 }
 
+/// A device heard of again as it was before nobody said: no change, so no
+/// move.
+fn unpark(st: &mut State) {
+    let heard: Vec<(String, bool)> = st.heard.iter().map(|(k, on)| (k.clone(), *on)).collect();
+    for (k, on) in heard {
+        if st.parked.remove(&k) == Some(on)
+            && let Some(p) = st.present.get_mut(&k)
+            && p.is_none()
+        {
+            *p = Some(on);
+        }
+    }
+}
+
 fn presence_thread(d: Shared) {
     let (coupler, fallback, every, wanted) = {
         let st = d.lock();
@@ -1885,7 +2274,7 @@ fn presence_thread(d: Shared) {
             .values()
             .any(|dv| dv.present == Presence::Headset);
         (
-            st.cfg.presence.coupler.clone(),
+            !st.cfg.presence.coupler.is_empty(),
             st.cfg.presence.fallback.clone(),
             st.cfg.fallback_every(),
             wanted,
@@ -1915,13 +2304,26 @@ fn presence_thread(d: Shared) {
                         "coupler",
                         "hearing the headset from Coupler",
                     );
+                } else if changed {
+                    log(
+                        &mut st,
+                        "probe",
+                        "nothing",
+                        "Coupler is away, with no fallback: whether the headset is on is not known",
+                    );
+                }
+                if changed && s == "none" {
+                    let old = std::mem::take(&mut st.heard);
+                    st.parked.extend(old);
                 }
                 st.source = s;
                 changed
             }
             Heard::Devices(list) => {
                 let cfg = st.cfg.clone();
-                points_core::coupler::hear(&cfg, &mut st.heard, &list)
+                let changed = points_core::coupler::hear(&cfg, &mut st.heard, &list);
+                unpark(&mut st);
+                changed
             }
             Heard::Probe(on) => {
                 let keys: Vec<String> = st
@@ -1935,6 +2337,7 @@ fn presence_thread(d: Shared) {
                 for k in keys {
                     changed |= st.heard.insert(k, on) != Some(on);
                 }
+                unpark(&mut st);
                 changed
             }
         };
@@ -1958,17 +2361,16 @@ pub fn run() -> Result<i32> {
         return Ok(points_core::transport::ALREADY_RUNNING);
     };
     let saved = load_state(&cfg);
+    let picks = saved.picks(&cfg);
     let muted: BTreeSet<String> = saved
         .muted_workspaces
         .unwrap_or_default()
         .into_iter()
         .collect();
     let (tx, rx) = mpsc::channel();
+    let (cards, cards_rx) = mpsc::channel();
+    let (disk, disk_rx) = mpsc::channel();
     let worker_pending = Arc::new((Mutex::new(0usize), Condvar::new()));
-    {
-        let pending = worker_pending.clone();
-        std::thread::spawn(move || worker(rx, pending));
-    }
     let flag = |v: &str| std::env::var_os(v).is_some_and(|x| !x.is_empty() && x != "0");
     let d: Shared = Arc::new(Daemon {
         state: Mutex::new(State {
@@ -1980,17 +2382,18 @@ pub fn run() -> Result<i32> {
             heard: HeardMap::new(),
             source: "none".into(),
             present: Present::new(),
+            had: route::Nodes::new(),
+            parked: HeardMap::new(),
             windows: Windows::new(),
             ledger: Ledger {
                 ours: BTreeSet::new(),
                 apps: saved.muted_apps,
             },
             muted,
-            picks: saved.app_outputs,
+            picks,
             seen: BTreeSet::new(),
             said: points_core::rules::Said::new(),
             asked: saved.asked_mutes,
-            card: (None, None),
             on_air: false,
             upcoming: None,
             before_meeting: BTreeMap::new(),
@@ -2004,25 +2407,39 @@ pub fn run() -> Result<i32> {
             picked_silent: false,
             moved: BTreeMap::new(),
             pending: BTreeMap::new(),
+            pending_mutes: BTreeMap::new(),
             sent_mutes: BTreeMap::new(),
             sent_targets: BTreeMap::new(),
+            held_sent: BTreeMap::new(),
             listening: BTreeSet::new(),
             quiet: BTreeSet::new(),
             bars: vec![],
             boards: vec![],
             board_open: false,
-            pending_event: None,
+            pending_show: None,
+            pending_osd: None,
             board_started: None,
             session: Session::current(),
             last_bar: String::new(),
             last_snapshot: String::new(),
             next_sub: 0,
+            disk,
         }),
         cmds: tx,
+        cards,
         worker_pending,
         board: !flag("POINTS_NO_BOARD"),
         dry: flag("POINTS_DRY_RUN"),
     });
+    std::thread::spawn(move || disk_thread(disk_rx));
+    {
+        let d = d.clone();
+        std::thread::spawn(move || worker(d, rx));
+    }
+    {
+        let d = d.clone();
+        std::thread::spawn(move || card_thread(d, cards_rx));
+    }
     let listener = Listener::bind_locked(lock)?;
     {
         let st = d.lock();
@@ -2085,6 +2502,7 @@ mod tests {
             .unwrap();
         graph.apply_raw(&stream);
         let present = route::presence(&cfg, &graph, &HeardMap::new());
+        let had = route::nodes(&cfg, &graph);
         State {
             cfg,
             cfg_error: None,
@@ -2094,12 +2512,13 @@ mod tests {
             heard: HeardMap::new(),
             source: "none".into(),
             present,
+            had,
+            parked: HeardMap::new(),
             windows: Windows::new(),
             ledger: Ledger::default(),
             muted: BTreeSet::new(),
-            picks: BTreeMap::new(),
+            picks: Picks::new(),
             seen: BTreeSet::new(),
-            card: (None, None),
             on_air: false,
             upcoming: None,
             before_meeting: BTreeMap::new(),
@@ -2115,19 +2534,23 @@ mod tests {
             picked_silent: false,
             moved: BTreeMap::new(),
             pending: BTreeMap::new(),
+            pending_mutes: BTreeMap::new(),
             sent_mutes: BTreeMap::new(),
             sent_targets: BTreeMap::new(),
+            held_sent: BTreeMap::new(),
             listening: BTreeSet::new(),
             quiet: BTreeSet::new(),
             bars: vec![],
             boards: vec![],
             board_open: false,
-            pending_event: None,
+            pending_show: None,
+            pending_osd: None,
             board_started: None,
             session: None,
             last_bar: String::new(),
             last_snapshot: String::new(),
             next_sub: 0,
+            disk: mpsc::channel().0,
         }
     }
 
@@ -2170,28 +2593,31 @@ mod tests {
 
     #[test]
     fn worker_coalesces_redundant_commands_and_preserves_hops() {
+        let job = |cmd| Job {
+            cmd,
+            what: String::new(),
+            again: false,
+            done: None,
+        };
         let (tx, rx) = mpsc::channel();
-        tx.send((Cmd::Volume(83, 0.50), "v1".into())).unwrap();
-        tx.send((Cmd::Volume(83, 0.55), "v2".into())).unwrap();
-        tx.send((Cmd::Volume(73, 0.40), "mic".into())).unwrap();
-        tx.send((Cmd::Mute(83, true), "m1".into())).unwrap();
-        tx.send((Cmd::Mute(83, false), "m2".into())).unwrap();
-        tx.send((Cmd::Volume(83, 0.60), "v3".into())).unwrap();
-        tx.send((Cmd::Target(901, Some("agents_mute".into())), "t1".into()))
+        tx.send(job(Cmd::Volume(83, 0.50))).unwrap();
+        tx.send(job(Cmd::Volume(83, 0.55))).unwrap();
+        tx.send(job(Cmd::Volume(73, 0.40))).unwrap();
+        tx.send(job(Cmd::Mute(83, true))).unwrap();
+        tx.send(job(Cmd::Mute(83, false))).unwrap();
+        tx.send(job(Cmd::Volume(83, 0.60))).unwrap();
+        tx.send(job(Cmd::Target(901, Some("agents_mute".into()))))
             .unwrap();
-        tx.send((Cmd::Target(901, None), "t2".into())).unwrap();
-        tx.send((Cmd::Default(85, Class::Sink), "d1".into()))
-            .unwrap();
-        tx.send((Cmd::Default(73, Class::Source), "ds".into()))
-            .unwrap();
-        tx.send((Cmd::Default(83, Class::Sink), "d2".into()))
-            .unwrap();
-        tx.send((Cmd::DefaultHop(85), "h1".into())).unwrap();
-        tx.send((Cmd::DefaultHop(83), "h2".into())).unwrap();
+        tx.send(job(Cmd::Target(901, None))).unwrap();
+        tx.send(job(Cmd::Default(85, Class::Sink))).unwrap();
+        tx.send(job(Cmd::Default(73, Class::Source))).unwrap();
+        tx.send(job(Cmd::Default(83, Class::Sink))).unwrap();
+        tx.send(job(Cmd::DefaultHop(85))).unwrap();
+        tx.send(job(Cmd::DefaultHop(83))).unwrap();
         let first = rx.recv().unwrap();
         let (batch, drained) = drain_coalesced(first, &rx);
         assert_eq!(drained, 13);
-        let cmds: Vec<Cmd> = batch.into_iter().map(|(c, _)| c).collect();
+        let cmds: Vec<Cmd> = batch.into_iter().map(|j| j.cmd).collect();
         assert_eq!(
             cmds,
             vec![
@@ -2249,5 +2675,37 @@ mod tests {
                 (a, b) => panic!("resolve mismatch for {target:?}: {a:?} vs {b:?}"),
             }
         }
+    }
+
+    #[test]
+    fn an_old_state_file_keeps_both_sides_of_an_app() {
+        let cfg = Config::parse("").unwrap();
+        let old: Saved = serde_json::from_str(
+            r#"{"app_outputs": {"Discord": "alsa_input.usb-Yeti", "mpv": "alsa_output.usb-Arctis"}}"#,
+        )
+        .unwrap();
+        let picks = old.picks(&cfg);
+        assert_eq!(picks[&(true, "Discord".into())], "alsa_input.usb-Yeti");
+        assert_eq!(picks[&(false, "mpv".into())], "alsa_output.usb-Arctis");
+        assert!(!picks.contains_key(&(false, "Discord".into())));
+    }
+
+    #[test]
+    fn a_held_stream_that_never_arrives_is_tried_twice() {
+        let mut st = test_state();
+        assert_eq!(hold_again(&mut st, 7), Some(true));
+        assert_eq!(hold_again(&mut st, 7), Some(false));
+        assert_eq!(hold_again(&mut st, 7), None);
+    }
+
+    #[test]
+    fn the_same_word_after_silence_is_no_change() {
+        let mut st = test_state();
+        st.parked.insert("arctis".into(), true);
+        st.present.insert("arctis".into(), None);
+        st.heard.insert("arctis".into(), true);
+        unpark(&mut st);
+        assert_eq!(st.present["arctis"], Some(true));
+        assert!(st.parked.is_empty());
     }
 }
