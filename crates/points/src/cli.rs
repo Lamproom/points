@@ -13,7 +13,8 @@ points: where sound goes, with a lamp, a mixer drawer and a volume pop-up
 
 Usage:
   points toggle [--center] [--view V]  open or close the drawer from the clicked
-                                    lamp; V is mixer, devices or log
+                                    lamp; V is mixer, devices or log (--tab is the
+                                    same as --view)
   points show [--center] [--view V] | hide
   points vol [up|down|+N|-N|N] [--input] [--quiet]
                                     change the output (or input) volume and
@@ -40,7 +41,8 @@ Usage:
   points ls [--json]                outputs, inputs and the apps playing
   points why [N] [--json]           the route log: what moved, and why
   points status [--json]            the daemon, the lamp and the headset's source
-  points doctor [--json]            check config, daemon, PipeWire and status
+  points doctor [--json]            check the config, the daemon, PipeWire, the
+                                    headset's source and the programs Points runs
   points bar                        the waybar module (prints JSON lines)
   points daemon                     run the daemon in the foreground
   points restart                    restart the daemon and the drawer
@@ -70,6 +72,37 @@ fn option<'a>(args: &'a [String], name: &str) -> Result<Option<&'a str>> {
     Ok(None)
 }
 
+/// The options a command takes.
+fn options(cmd: &str) -> &'static [&'static str] {
+    match cmd {
+        "toggle" | "show" => &["--center", "--view", "--tab"],
+        "vol" | "volume" | "mute" => &["--input", "--quiet"],
+        "pick" | "next" => &["--input"],
+        "muted" | "ls" | "list" | "why" | "log" | "status" | "doctor" => &["--json"],
+        _ => &[],
+    }
+}
+
+/// Not a word: an option. `-5` is a volume.
+fn is_option(a: &str) -> bool {
+    a.len() > 1 && a.starts_with('-') && a[1..].trim_end_matches('%').parse::<f64>().is_err()
+}
+
+/// An option the command does not take is an error, not silence: a typo in
+/// a key bind would otherwise do something else.
+fn check_options(cmd: &str, args: &[String]) -> Result<()> {
+    let known = options(cmd);
+    for a in args.iter().filter(|a| is_option(a)) {
+        let name = a.split('=').next().unwrap_or(a);
+        if !known.contains(&name) {
+            return Err(anyhow!(
+                "points {cmd} has no option {a} (try `points --help`)"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The words that are not flags (and not a flag's value).
 fn words(args: &[String], valued: &[&str]) -> Vec<String> {
     let mut out = vec![];
@@ -83,8 +116,7 @@ fn words(args: &[String], valued: &[&str]) -> Vec<String> {
             skip = true;
             continue;
         }
-        // `-5` is a volume, not a flag.
-        if a.starts_with("--") || (a.starts_with('-') && a[1..].parse::<i32>().is_err()) {
+        if is_option(a) {
             continue;
         }
         out.push(a.clone());
@@ -94,6 +126,13 @@ fn words(args: &[String], valued: &[&str]) -> Vec<String> {
 
 pub fn run(args: &[String]) -> Result<i32> {
     let rest = args.get(1..).unwrap_or(&[]);
+    if rest.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{HELP}");
+        return Ok(0);
+    }
+    if let Some(cmd) = args.first().filter(|c| !c.starts_with('-')) {
+        check_options(cmd, rest)?;
+    }
     match args.first().map(String::as_str) {
         None | Some("help" | "-h" | "--help") => {
             print!("{HELP}");
@@ -107,7 +146,9 @@ pub fn run(args: &[String]) -> Result<i32> {
         Some("restart") => restart(),
         Some("bar") => bar(),
         Some(cmd @ ("toggle" | "show")) => {
-            let view = option(rest, "--view")?.map(String::from);
+            let view = option(rest, "--view")?
+                .or(option(rest, "--tab")?)
+                .map(String::from);
             open(cmd == "toggle", flag(rest, "--center"), view)
         }
         Some("hide") => {
@@ -170,12 +211,11 @@ fn send(req: &Request) -> Result<points_core::protocol::Reply> {
     let r = match points_core::transport::connect() {
         Ok(s) => points_core::protocol::request_on(s, req)?,
         Err(_) => {
-            start_daemon()?;
+            bring_up()?;
             points_core::protocol::request(req)?
         }
     };
-    let r = if r.stale && matches!(req, Request::Snapshot | Request::Show { .. }) && stop_daemon() {
-        start_daemon()?;
+    let r = if r.stale && matches!(req, Request::Snapshot | Request::Show { .. }) && replace()? {
         points_core::protocol::request(req)?
     } else {
         r
@@ -700,8 +740,11 @@ fn status(json: bool) -> Result<i32> {
     line(
         "headset from",
         match s.presence.as_str() {
-            "coupler" => "Coupler (coupler watch)".into(),
+            "coupler" => "Coupler".into(),
             "fallback" => "the fallback probe (headsetcontrol), Coupler is away".into(),
+            _ if wants_headset(&Config::load().0) => {
+                "nothing: Coupler is away and there is no fallback".into()
+            }
             _ => "nothing (no headset device configured)".into(),
         },
     );
@@ -719,8 +762,15 @@ fn status(json: bool) -> Result<i32> {
     Ok(0)
 }
 
+/// A device whose presence is a headset's.
+fn wants_headset(cfg: &Config) -> bool {
+    use points_core::config::Presence;
+    cfg.device.values().any(|d| d.present == Presence::Headset)
+}
+
 fn doctor(json: bool) -> Result<i32> {
     let mut checks = Vec::new();
+    let (cfg, _) = Config::load();
     let cfg_path = paths::config_file();
     if cfg_path.exists() {
         let (_, err) = Config::load();
@@ -746,13 +796,58 @@ fn doctor(json: bool) -> Result<i32> {
                     if s.live { "read" } else { "not read yet" }.into(),
                 ));
                 if let Some(err) = s.config_error {
-                    checks.push(("reload", "fail", err));
+                    // The daemon reads its config when it starts.
+                    checks.push(("daemon config", "fail", format!("{err} (points restart)")));
+                }
+                if r.stale {
+                    checks.push((
+                        "build",
+                        "warn",
+                        "the daemon runs an older build: points restart".into(),
+                    ));
+                }
+                if wants_headset(&cfg) {
+                    checks.push(match s.presence.as_str() {
+                        "coupler" => ("headset", "ok", "heard from Coupler".into()),
+                        "fallback" => (
+                            "headset",
+                            "warn",
+                            format!("Coupler is away: asking {}", cfg.presence.fallback),
+                        ),
+                        _ => (
+                            "headset",
+                            "warn",
+                            "Coupler is away and there is no fallback: nothing says whether it is on"
+                                .into(),
+                        ),
+                    });
                 }
             }
             Err(e) => checks.push(("daemon", "fail", format!("unreachable: {e}"))),
         }
     } else {
         checks.push(("daemon", "fail", "not running".into()));
+    }
+    let card = cfg.cards.route.then_some(cfg.cards.program.as_str());
+    let tools = [
+        ("wpctl", "fail", "it changes volumes, mutes and defaults"),
+        ("pw-dump", "fail", "it says what plays where"),
+        ("pw-metadata", "fail", "it sends an app to a device"),
+        ("pw-cat", "warn", "it clears a stored mute"),
+        ("pw-play", "warn", "points probe plays with it"),
+    ];
+    let mut missing = false;
+    for (tool, level, what) in tools
+        .into_iter()
+        .chain(card.map(|c| (c, "warn", "it shows the route cards")))
+    {
+        if crate::presence::find(tool).is_none() {
+            missing = true;
+            checks.push(("tools", level, format!("no {tool}: {what}")));
+        }
+    }
+    if !missing {
+        checks.push(("tools", "ok", "every program Points runs is here".into()));
     }
     let ok = !checks.iter().any(|(_, lvl, _)| *lvl == "fail");
     if json {
@@ -794,30 +889,90 @@ fn stop_daemon() -> bool {
     ok && lines.all(|l| l.is_ok())
 }
 
-/// The daemon runs under systemd when its unit is active.
+/// The daemon runs under systemd when its unit is active. A development
+/// build (its own runtime folder) never touches the installed unit.
 fn under_systemd() -> bool {
+    !dev_build() && systemctl_quiet("is-active")
+}
+
+/// systemd owns the daemon when its unit is enabled or running: it starts
+/// it then, so the daemon never lands in the caller's cgroup (the bar's)
+/// and the unit never finds a stray one.
+fn systemd_owns() -> bool {
+    !dev_build() && (systemctl_quiet("is-enabled") || systemctl_quiet("is-active"))
+}
+
+fn dev_build() -> bool {
+    std::env::var_os("POINTS_RUNTIME_DIR").is_some_and(|d| !d.is_empty())
+}
+
+fn systemctl_quiet(verb: &str) -> bool {
     std::process::Command::new("systemctl")
-        .args(["--user", "--quiet", "is-active", "points.service"])
+        .args(["--user", "--quiet", verb, "points.service"])
+        .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
 }
 
+/// `systemctl --user ACTION points.service`, then waits until the daemon
+/// answers.
+fn systemctl_and_wait(action: &str) -> Result<()> {
+    let ok = std::process::Command::new("systemctl")
+        .args(["--user", action, "points.service"])
+        .status()?
+        .success();
+    if !ok {
+        return Err(anyhow!("systemctl --user {action} points.service failed"));
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(6);
+    while std::time::Instant::now() < deadline {
+        if daemon_answers() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(anyhow!(
+        "points.service did not answer; see journalctl --user -u points.service"
+    ))
+}
+
+/// Starts the daemon, by whoever owns it.
+fn bring_up() -> Result<()> {
+    if systemd_owns() {
+        systemctl_and_wait("start")
+    } else {
+        start_daemon()
+    }
+}
+
+/// Swaps a daemon whose binary an upgrade replaced for the new one; false
+/// when it would not quit.
+fn replace() -> Result<bool> {
+    if systemd_owns() {
+        // One started outside the unit would keep the unit from starting.
+        if !under_systemd() {
+            stop_daemon();
+        }
+        systemctl_and_wait("restart")?;
+        return Ok(true);
+    }
+    if !stop_daemon() {
+        return Ok(false);
+    }
+    start_daemon()?;
+    Ok(true)
+}
+
 fn restart() -> Result<i32> {
     if under_systemd() {
-        let ok = std::process::Command::new("systemctl")
-            .args(["--user", "restart", "points.service"])
-            .status()?
-            .success();
-        if !ok {
-            return Err(anyhow!("systemctl --user restart points.service failed"));
-        }
+        systemctl_and_wait("restart")?;
         println!("points: restarted points.service");
         return Ok(0);
     }
     if points_core::transport::daemon_alive() && !stop_daemon() {
         return Err(anyhow!("the running daemon did not quit"));
     }
-    start_daemon()?;
+    bring_up()?;
     println!("points: daemon restarted");
     Ok(0)
 }
@@ -828,11 +983,12 @@ fn ensure_daemon() -> Result<()> {
     if points_core::transport::daemon_alive() {
         let stale = points_core::protocol::request_within(&Request::Ping, Duration::from_secs(1))
             .is_ok_and(|r| r.stale);
-        if !stale || !stop_daemon() {
-            return Ok(());
+        if stale {
+            replace()?;
         }
+        return Ok(());
     }
-    start_daemon()
+    bring_up()
 }
 
 fn daemon_answers() -> bool {
@@ -971,6 +1127,9 @@ mod tests {
             Some("devices")
         );
         assert!(option(&s(&["--view"]), "--view").is_err());
+        assert!(check_options("vol", &s(&["-5%", "--quiet"])).is_ok());
+        assert!(check_options("toggle", &s(&["--tab=log"])).is_ok());
+        assert!(check_options("mute", &s(&["--inptu"])).is_err());
     }
 
     /// Every command and flag is in the man page and the completions.
@@ -1011,6 +1170,8 @@ mod tests {
             "--json",
             "--center",
             "--view",
+            "--tab",
+            "doctor",
         ] {
             assert!(HELP.contains(word), "help lacks {word}");
             for (name, text) in [("man", man), ("bash", bash), ("zsh", zsh), ("fish", fish)] {

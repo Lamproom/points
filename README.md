@@ -16,13 +16,12 @@
 
 <p align="center">
   <b>Every sound on your desk goes where you meant it to.</b><br>
-  An audio lamp for waybar: it names the device you're hearing,<br>
+  An audio lamp for waybar and Gantry: it names the device you're hearing,<br>
   follows the headset on and off, and mixes every app from one drawer.
 </p>
 
 <p align="center">
   <a href="https://github.com/Lamproom/points/releases/latest"><img src="https://img.shields.io/github/v/release/Lamproom/points?color=88c0d0&amp;label=release" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/status-early%20(0.1)-ebcb8b" alt="Early, version 0.1">
   <img src="https://img.shields.io/badge/Arch%20%2B%20Hyprland%20first-Linux%20%C2%B7%20PipeWire-a3be8c" alt="Arch and Hyprland first; Linux with PipeWire">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b48ead" alt="MIT license"></a>
 </p>
@@ -48,7 +47,7 @@ replaces all four.
   sound goes somewhere you can't hear it: the Agents null sink, or the
   headset's base station with the headset off.
 - **The headset, without polling it.** [Coupler](https://github.com/Lamproom/coupler)
-  owns the headset and Points reads its `coupler watch --json` stream. When
+  owns the headset and Points listens to its daemon. When
   the headset comes on, sound moves to it; when it goes off, sound comes back
   to the desk, but only if you were on the headset. Without Coupler, Points
   asks `headsetcontrol` itself, no more than every 10 seconds, and says so.
@@ -113,6 +112,7 @@ points probe [NAME]               a short tone on each output in turn (or the on
 points ls [--json]                outputs, inputs and the apps playing
 points why [N] [--json]           the route log
 points status [--json]            the daemon, the lamp and the headset's source
+points doctor [--json]            check the config, the daemon, PipeWire, the headset's source and the programs Points runs
 points bar                        the waybar module (prints JSON lines)
 points daemon                     run the daemon in the foreground
 points restart                    restart the daemon and the drawer
@@ -131,9 +131,9 @@ paru -Sy --pkgbuilds && paru -S lamproom-points-bin
 systemctl --user enable --now points.service
 ```
 
-Points is at 0.1. It runs on Linux with PipeWire and WirePlumber; the drawer
+Points runs on Linux with PipeWire and WirePlumber; the drawer
 and the pop-up need a Wayland compositor with layer shell (Hyprland, sway,
-niri), and the workspace mutes need Hyprland. Elsewhere, grab
+niri), and the workspace mutes need one of those three. Elsewhere, grab
 a tarball from the [releases](https://github.com/Lamproom/points/releases)
 (each one carries the man page, shell completions, the systemd unit and
 example configs) or build from source:

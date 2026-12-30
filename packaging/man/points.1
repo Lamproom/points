@@ -1,4 +1,4 @@
-.TH POINTS 1 "December 2026" "points 0.1.0" "User Commands"
+.TH POINTS 1 "December 2026" "points 0.5.0" "User Commands"
 .SH NAME
 points \- where sound goes: a waybar lamp, a mixer drawer and a volume pop-up
 .SH SYNOPSIS
@@ -6,7 +6,7 @@ points \- where sound goes: a waybar lamp, a mixer drawer and a volume pop-up
 .I command
 .RI [ options ]
 .SH DESCRIPTION
-Points watches PipeWire, Hyprland and the headset (through Coupler) and keeps
+Points watches PipeWire, the compositor (Hyprland, sway or niri) and the headset (through Coupler) and keeps
 sound going where you meant it to. The lamp names the device you are
 hearing, the drawer mixes every app with its workspace beside it, and the
 volume keys show its own pop-up. WirePlumber does the moving.
@@ -14,6 +14,7 @@ volume keys show its own pop-up. WirePlumber does the moving.
 .TP
 .BR toggle " [" \-\-center "] [" \-\-view " \fIV\fR]"
 Open or close the drawer from the clicked lamp. \fIV\fR is mixer, devices or log.
+\fB\-\-tab\fR is the same as \fB\-\-view\fR.
 .TP
 .BR show " [" \-\-center "] [" \-\-view " \fIV\fR], " hide
 Open or close the drawer.
@@ -61,6 +62,9 @@ The route log: what moved, and why.
 .TP
 .BR status " [" \-\-json ]
 The daemon, the lamp and where the headset's presence comes from.
+.TP
+.BR doctor " [" \-\-json ]
+Check the config, the daemon and its build, PipeWire, the headset's source and the programs Points runs. Exits 1 when a check fails.
 .TP
 .B bar
 The waybar module: one JSON line per change.

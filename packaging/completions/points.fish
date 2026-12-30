@@ -1,5 +1,5 @@
 # fish completion for points
-set -l cmds toggle show hide vol mute pick next mute-workspace move listen rules muted unmute probe ls why status bar daemon restart
+set -l cmds toggle show hide vol mute pick next mute-workspace move listen rules muted unmute probe ls why status doctor bar daemon restart
 complete -c points -f
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a toggle -d 'open or close the drawer'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a show -d 'open the drawer'
@@ -18,14 +18,16 @@ complete -c points -n "not __fish_seen_subcommand_from $cmds" -a probe -d 'find 
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a ls -d 'outputs, inputs and apps'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a why -d 'the route log'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a status -d 'the daemon and the lamp'
+complete -c points -n "not __fish_seen_subcommand_from $cmds" -a doctor -d 'check the config, the daemon and its tools'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a bar -d 'the waybar module'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a daemon -d 'run the daemon'
 complete -c points -n "not __fish_seen_subcommand_from $cmds" -a restart -d 'restart the daemon'
 complete -c points -n "__fish_seen_subcommand_from toggle show" -l center -d 'open at the middle of the bar'
 complete -c points -n "__fish_seen_subcommand_from toggle show" -l view -xa 'mixer devices log'
+complete -c points -n "__fish_seen_subcommand_from toggle show" -l tab -xa 'mixer devices log'
 complete -c points -n "__fish_seen_subcommand_from vol mute pick next" -l input -d 'the mic'
 complete -c points -n "__fish_seen_subcommand_from vol mute" -l quiet -d 'no pop-up'
-complete -c points -n "__fish_seen_subcommand_from ls status why" -l json -d 'JSON output'
+complete -c points -n "__fish_seen_subcommand_from ls status doctor why" -l json -d 'JSON output'
 complete -c points -n "__fish_seen_subcommand_from move" -a default
 complete -c points -n "__fish_seen_subcommand_from listen" -a on
 complete -c points -n "__fish_seen_subcommand_from listen" -a off
