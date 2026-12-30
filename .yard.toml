@@ -9,4 +9,4 @@
 image = "docker/yard.Dockerfile"
 caches = ["target", ".yard-cargo"]
 outputs = [".yard-out"]
-places = ["hoarfrost", "rime", "here"]
+places = ["hoarfrost", "spindrift", "whiteout", "here"]
