@@ -33,11 +33,12 @@ scale.level trough {
   background: @ba_track;
   border: none;
 }
-scale.level highlight {
+scale.level highlight, scale.k-slider highlight {
   min-height: 4px;
   border-radius: 2px;
   background: @ba_accent;
   border: none;
+  margin: 0;
 }
 scale.level slider {
   min-width: 12px;
@@ -51,17 +52,18 @@ scale.level slider {
 .card.muted scale.level highlight,
 scale.level:disabled highlight { background: @ba_idle; }
 
-button.flat-chip {
-  background: transparent;
+button.flat-chip, menubutton.flat-chip > button {
+  background: @ba_well;
+  background-image: none;
   border: 1px solid @ba_border;
   border-radius: 999px;
   box-shadow: none;
-  color: @ba_dim;
+  color: @ba_fg;
   min-height: 0;
-  padding: 1px 9px;
+  padding: 2px 10px;
   font-size: 0.85em;
 }
-button.flat-chip:hover { color: @ba_fg; background: @ba_tile_hover; }
+button.flat-chip:hover, menubutton.flat-chip > button:hover { color: @ba_bright; background: @ba_tile_hover; }
 button.flat-chip.active { border-color: @ba_caution; color: @ba_caution; }
 
 /* ---- devices: tiles too ---- */
@@ -99,15 +101,17 @@ window.osd-window { background: transparent; font-size: 13px; }
 
 /* ---- the device chip on an app row, and its menu ---- */
 button.device-chip, menubutton.device-chip > button {
-  background: transparent;
+  background: @ba_well;
+  background-image: none;
   border: 1px solid @ba_border;
   border-radius: 999px;
   box-shadow: none;
-  color: @ba_dim;
+  color: @ba_fg;
   min-height: 0;
-  padding: 1px 9px;
+  padding: 2px 10px;
   font-size: 0.85em;
 }
+button.device-chip:hover, menubutton.device-chip > button:hover { color: @ba_bright; background: @ba_tile_hover; }
 menubutton.device-chip.active > button { border-color: @ba_accent; color: @ba_accent; }
 popover.devices-menu > contents { background: @ba_panel; border: 1px solid @ba_border; border-radius: 10px; padding: 4px; }
 popover.devices-menu button.menu-item {
@@ -120,3 +124,49 @@ popover.devices-menu button.menu-item.active { color: @ba_accent; font-weight: b
 /* ---- apps WirePlumber will start muted ---- */
 .card.stored { padding: 6px 10px; }
 .card.stored .row-icon { color: @ba_dim; }
+
+/* ---- drawer header expand trigger ---- */
+button.open-mode-btn { padding: 1px 7px; font-size: 0.90em; }
+
+/* ---- Tier 5 Mixer & Patchbay window ---- */
+window.points.studio-window { background: @ba_menu; color: @ba_fg; }
+.studio-topbar {
+  padding: 10px 16px;
+  border-bottom: 1px solid alpha(@ba_border, 0.72);
+}
+.studio-brand {
+  color: @ba_bright;
+  font-weight: bold;
+  letter-spacing: 1.6px;
+  font-size: 0.96em;
+}
+.studio-tabs {
+  background: @ba_well;
+  border: 1px solid @ba_border;
+  border-radius: 9px;
+  padding: 3px;
+}
+button.studio-tab {
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  box-shadow: none;
+  color: @ba_dim;
+  min-height: 0;
+  padding: 4px 12px;
+  font-size: 0.88em;
+  font-weight: bold;
+}
+button.studio-tab:hover { color: @ba_bright; background: alpha(@ba_fg, 0.06); }
+button.studio-tab.active { background: @ba_tile_hover; color: @ba_bright; }
+.studio-body { padding: 14px 16px; }
+.studio-footer {
+  padding: 8px 16px;
+  border-top: 1px solid alpha(@ba_border, 0.72);
+}
+.studio-log-well {
+  background: @ba_well;
+  border: 1px solid alpha(@ba_border, 0.72);
+  border-radius: 10px;
+  padding: 10px 12px;
+}

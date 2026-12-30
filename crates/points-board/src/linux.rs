@@ -54,6 +54,10 @@ pub fn main() -> glib::ExitCode {
                     note: String::new(),
                 });
                 board.osd.shoot(out.into(), app.clone());
+            } else if what.starts_with("studio") {
+                let sv = crate::studio::StudioView::parse(what)
+                    .unwrap_or(crate::studio::StudioView::Mixer);
+                board.studio.shoot(sv, out.into(), app.clone());
             } else {
                 board.show(None, View::parse(what));
                 board.shoot(out.into(), app.clone());
@@ -68,17 +72,28 @@ pub fn main() -> glib::ExitCode {
             Msg::OtherDrawerOpened
         });
         let cmd = board.cmd_sender();
+        let studio_flag = board.studio.open_atomic();
         board
             .drawer()
             .set_presence(bar_anchor::drawer::Presence::new(move |open| {
-                cmd.send(points_core::protocol::Request::Presence { open });
+                let keep = open || studio_flag.load(std::sync::atomic::Ordering::Relaxed);
+                cmd.send(points_core::protocol::Request::Presence { open: keep });
             }));
         let osd_weak = std::rc::Rc::downgrade(&board.osd);
+        let studio_weak = std::rc::Rc::downgrade(&board.studio);
         board
             .drawer()
             .enable_idle_exit(app, std::time::Duration::from_secs(600), move || {
                 osd_weak.upgrade().is_none_or(|o| !o.is_visible())
+                    && studio_weak.upgrade().is_none_or(|s| !s.is_open())
             });
+        let win_view = args
+            .iter()
+            .position(|a| a == "--window")
+            .map(|i| args.get(i + 1).and_then(|v| crate::studio::StudioView::parse(v)));
+        if let Some(view) = win_view {
+            board.open_studio(view);
+        }
         boot::on_terminate({
             let (drawer, app) = (board.drawer().clone(), app.clone());
             move || drawer.quit(&app)

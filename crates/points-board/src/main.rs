@@ -16,6 +16,8 @@ mod drawer;
 mod linux;
 #[cfg(target_os = "linux")]
 mod osd;
+#[cfg(target_os = "linux")]
+mod studio;
 
 #[cfg(target_os = "linux")]
 fn main() -> gtk::glib::ExitCode {

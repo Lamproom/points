@@ -36,7 +36,7 @@ pub enum Msg {
 }
 
 /// Points' own widgets, over bar-anchor's look.
-const APP_CSS: &str = include_str!("style.css");
+pub const APP_CSS: &str = include_str!("style.css");
 
 /// How long a slider the user moved ignores the daemon, so it does not jump
 /// back before PipeWire catches up.
@@ -99,13 +99,13 @@ pub fn capture(widget: gtk::Widget, out: std::path::PathBuf, app: gtk::Applicati
 }
 
 /// The tooltip, and the name a screen reader reads instead of the glyph.
-fn describe(w: &impl IsA<gtk::Widget>, tip: &str) {
+pub(crate) fn describe(w: &impl IsA<gtk::Widget>, tip: &str) {
     w.set_tooltip_text(Some(tip));
     w.upcast_ref::<gtk::Widget>()
         .update_property(&[gtk::accessible::Property::Label(tip)]);
 }
 
-fn set_class(w: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+pub(crate) fn set_class(w: &impl IsA<gtk::Widget>, class: &str, on: bool) {
     if on {
         w.add_css_class(class);
     } else {
@@ -136,7 +136,7 @@ impl CmdSender {
     }
 }
 
-fn is_idempotent(req: &Request) -> bool {
+pub fn is_idempotent(req: &Request) -> bool {
     match req {
         Request::Presence { .. }
         | Request::Hide
@@ -149,6 +149,7 @@ fn is_idempotent(req: &Request) -> bool {
         | Request::Pick { .. }
         | Request::Move { .. }
         | Request::Listen { .. }
+        | Request::MuteWorkspace { on: Some(_), .. }
         | Request::Ping
         | Request::Snapshot => true,
         Request::Volume {
@@ -158,7 +159,9 @@ fn is_idempotent(req: &Request) -> bool {
         | Request::Mute { on: None, .. }
         | Request::Cycle { .. }
         | Request::Toggle { .. }
-        | Request::MuteWorkspace { .. }
+        | Request::MuteWorkspace { on: None, .. }
+        | Request::Open { .. }
+        | Request::Hardware { .. }
         | Request::Unmute { .. }
         | Request::Quit
         | Request::Subscribe { .. } => false,
@@ -300,6 +303,7 @@ struct DeviceRow {
 pub struct Board {
     drawer: Rc<Drawer>,
     pub osd: Rc<Osd>,
+    pub studio: Rc<crate::studio::StudioWindow>,
     cmd: CmdSender,
     snap: RefCell<Option<Snapshot>>,
     cfg: RefCell<Config>,
@@ -337,6 +341,13 @@ impl Board {
         let (cfg, _) = Config::load();
         let header = Header::new("POINTS");
         header.set_tone(Status::Idle, "");
+        let open_btn = gtk::Button::with_label("\u{2922}");
+        open_btn.add_css_class("flat-chip");
+        open_btn.add_css_class("open-mode-btn");
+        open_btn.set_focus_on_click(false);
+        open_btn.set_valign(gtk::Align::Center);
+        describe(&open_btn, "Open Mixer & Patchbay window (O)");
+        header.root.append(&open_btn);
         let notice = Notice::new();
         notice
             .widget()
@@ -404,9 +415,11 @@ impl Board {
         bar_anchor::look::set_font(cfg.theme.font.as_deref());
         let osd = Osd::new(app, &cfg, layer);
         let cmd = CmdSender::new(tx);
+        let studio = crate::studio::StudioWindow::new(app, cmd.clone(), APP_CSS);
         let b = Rc::new(Board {
             drawer,
             osd,
+            studio,
             cmd,
             snap: RefCell::new(None),
             cfg: RefCell::new(cfg),
@@ -432,6 +445,23 @@ impl Board {
             slides: RefCell::new(HashMap::new()),
         });
         b.connect();
+        {
+            let w = Rc::downgrade(&b);
+            open_btn.connect_clicked(move |_| {
+                if let Some(board) = w.upgrade() {
+                    board.open_studio(None);
+                }
+            });
+        }
+        {
+            let cmd = b.cmd.clone();
+            let drawer_open = b.drawer.open_flag();
+            b.studio.set_on_visibility(Rc::new(move |open| {
+                cmd.send(Request::Presence {
+                    open: open || drawer_open.load(std::sync::atomic::Ordering::Relaxed),
+                });
+            }));
+        }
         b
     }
 
@@ -513,6 +543,9 @@ impl Board {
             Event::Hide => {
                 self.drawer.close(Close::Asked);
             }
+            Event::Open { view } => {
+                self.open_studio(view.as_deref().and_then(crate::studio::StudioView::parse));
+            }
             Event::Osd { osd } => self.osd.show(&osd),
             Event::Quit => self.drawer.exit(0),
         }
@@ -520,10 +553,16 @@ impl Board {
 
     pub fn load(self: &Rc<Self>, s: Snapshot) {
         self.online.set(true);
+        self.studio.load(s.clone());
         *self.snap.borrow_mut() = Some(s);
         if self.drawer.is_open() {
             self.render();
         }
+    }
+
+    pub fn open_studio(self: &Rc<Self>, view: Option<crate::studio::StudioView>) {
+        self.drawer.close(Close::Asked);
+        self.studio.show(view);
     }
 
     pub fn show(self: &Rc<Self>, anchor: Option<Anchor>, view: Option<View>) {
@@ -602,6 +641,7 @@ impl Board {
             gdk::Key::j | gdk::Key::Down => self.move_by(1),
             gdk::Key::k | gdk::Key::Up => self.move_by(-1),
             gdk::Key::o => self.send(Request::Cycle { input: false }),
+            gdk::Key::O => self.open_studio(None),
             gdk::Key::h | gdk::Key::Left if self.view.get() == View::Mixer => self.nudge(-step),
             gdk::Key::l | gdk::Key::Right if self.view.get() == View::Mixer => self.nudge(step),
             gdk::Key::m if self.view.get() == View::Mixer => self.toggle_mute(),
@@ -1444,8 +1484,50 @@ mod tests {
             session: None,
             view: None,
         }));
-        assert!(!is_idempotent(&Request::MuteWorkspace { workspace: None }));
+        assert!(!is_idempotent(&Request::MuteWorkspace {
+            workspace: None,
+            on: None,
+        }));
+        assert!(is_idempotent(&Request::MuteWorkspace {
+            workspace: Some("10".into()),
+            on: Some(true),
+        }));
         assert!(!is_idempotent(&Request::Unmute { app: "mpv".into() }));
         assert!(!is_idempotent(&Request::Quit));
+    }
+
+    #[test]
+    fn css_uses_tokens_and_em_floor() {
+        assert!(
+            bar_anchor::kit::has_hex_color(APP_CSS).is_none(),
+            "style.css must strictly use @ba_* tokens"
+        );
+        assert!(
+            !APP_CSS.contains("background: @ba_ink"),
+            "never use @ba_ink as a background fill"
+        );
+        for line in APP_CSS.lines() {
+            if line.contains("window.osd-window") {
+                continue;
+            }
+            if let Some(pos) = line.find("font-size:") {
+                let val = line[pos + "font-size:".len()..]
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                assert!(
+                    !val.ends_with("px"),
+                    "use em font-size instead of px: {line}"
+                );
+                if let Some(em) = val.strip_suffix("em") {
+                    let parsed: f64 = em.trim().parse().expect("valid em font size");
+                    assert!(
+                        parsed >= 0.81,
+                        "font-size {val} is below 0.81em floor: {line}"
+                    );
+                }
+            }
+        }
     }
 }
