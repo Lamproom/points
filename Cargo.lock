@@ -28,8 +28,8 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "bar-anchor"
-version = "0.16.0"
-source = "git+https://github.com/Lamproom/bar-anchor?tag=v0.16.0#bc28ccb9430364ebb74b99babe2dd11caa92f37c"
+version = "0.17.0"
+source = "git+https://github.com/Lamproom/bar-anchor?tag=v0.17.0#8e208062c47022f85fd21fd03f77f61ab255d754"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -614,7 +614,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "points"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "bar-anchor",
@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "points-board"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-channel",
  "bar-anchor",
@@ -638,7 +638,7 @@ dependencies = [
 
 [[package]]
 name = "points-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "bar-anchor",

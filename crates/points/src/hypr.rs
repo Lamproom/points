@@ -1,5 +1,5 @@
 //! Compositor windows, workspaces, and event watching via `bar-anchor` for
-//! Hyprland, Sway, and Niri.
+//! Hyprland, Sway, Niri, and Roadbed.
 
 use bar_anchor::Compositor;
 use std::collections::{BTreeSet, HashMap};
@@ -319,8 +319,9 @@ pub fn watch(mut changed: impl FnMut()) -> ! {
                 bar_anchor::hypr::event_socket().map(|s| (Compositor::Hyprland, s))
             }
             Compositor::Sway => bar_anchor::sway::socket().map(|s| (Compositor::Sway, s)),
-            Compositor::Niri => bar_anchor::niri::socket().map(|s| (Compositor::Niri, s)),
-            Compositor::Roadbed => bar_anchor::roadbed::socket().map(|s| (Compositor::Roadbed, s)),
+            kind @ (Compositor::Niri | Compositor::Roadbed) => {
+                bar_anchor::wm::niri_like_socket().map(|s| (kind, s))
+            }
         },
         INITIAL_BACKOFF,
         MAX_BACKOFF,
@@ -621,6 +622,41 @@ mod tests {
         let sock_for_loop = sock.clone();
         watch_loop(
             || Some((Compositor::Niri, sock_for_loop.clone())),
+            Duration::from_millis(10),
+            Duration::from_millis(40),
+            &mut || {
+                hits_cb.fetch_add(1, Ordering::SeqCst);
+            },
+            || hits_stop.load(Ordering::SeqCst) >= 4,
+        );
+        server.join().unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn roadbed_watcher_reconnects_after_disconnect() {
+        let dir = TempDir::new("roadbed-reconnect");
+        let sock = dir.path("roadbed.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut req = String::new();
+                BufReader::new(s.try_clone().unwrap())
+                    .read_line(&mut req)
+                    .unwrap();
+                assert_eq!(req, "\"EventStream\"\n");
+                s.write_all(b"{\"Ok\":\"Handled\"}\n{\"WindowClosed\":{\"id\":1}}\n")
+                    .unwrap();
+                s.flush().unwrap();
+            }
+        });
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = hits.clone();
+        let hits_stop = hits.clone();
+        let sock_for_loop = sock.clone();
+        watch_loop(
+            || Some((Compositor::Roadbed, sock_for_loop.clone())),
             Duration::from_millis(10),
             Duration::from_millis(40),
             &mut || {
