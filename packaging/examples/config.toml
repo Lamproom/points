@@ -73,6 +73,9 @@ every = 10                       # seconds between fallback probes (10 at least)
 muted = ["10"]                   # `points mute-workspace` changes the live set
 to = ""                          # where their apps go: a device key, "mute",
                                  # or empty for the first silent device
+muted_cgroups = []               # cgroup globs held even with no window, e.g.
+                                 # ["*app-t3code-agents.slice*", "*switchyard-*"]
+mute_xvfb = true                 # hold streams launched under xvfb-run
 
 # When Points moves the output or input on its own, a notification card
 # (Telegraph's drawer keeps it) says why, with "Back to <device>".

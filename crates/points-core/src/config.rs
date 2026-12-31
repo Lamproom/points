@@ -111,6 +111,12 @@ pub struct WorkspacesConfig {
     /// Where their apps go: a device key (the Agents sink), `mute` to mute
     /// them instead, or empty for the first `silent` device, else muting.
     pub to: String,
+    /// Cgroup path globs (`*`) whose playback streams are held even with no
+    /// window. Empty by default.
+    pub muted_cgroups: Vec<String>,
+    /// Hold playback streams whose process or an ancestor was launched
+    /// through `xvfb-run`.
+    pub mute_xvfb: bool,
 }
 
 impl Default for WorkspacesConfig {
@@ -118,6 +124,8 @@ impl Default for WorkspacesConfig {
         WorkspacesConfig {
             muted: vec!["10".into()],
             to: String::new(),
+            muted_cgroups: vec![],
+            mute_xvfb: true,
         }
     }
 }
@@ -452,7 +460,18 @@ mod tests {
     fn defaults_and_checks() {
         let c = Config::parse("").unwrap();
         assert_eq!(c.workspaces.muted, vec!["10"]);
+        assert!(c.workspaces.muted_cgroups.is_empty());
+        assert!(c.workspaces.mute_xvfb);
         assert_eq!(c.volume.step, 5);
+        let c = Config::parse(
+            "[workspaces]\nmuted_cgroups = [\"*app-t3code-agents.slice*\", \"*switchyard-*\"]\nmute_xvfb = false",
+        )
+        .unwrap();
+        assert_eq!(
+            c.workspaces.muted_cgroups,
+            vec!["*app-t3code-agents.slice*", "*switchyard-*"]
+        );
+        assert!(!c.workspaces.mute_xvfb);
         assert!(Config::parse("[route]\noutput = [\"x\"]").is_err());
         assert!(
             Config::parse(

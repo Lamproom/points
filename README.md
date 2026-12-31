@@ -174,7 +174,8 @@ something else draws a volume pop-up (swayosd), stop it, or you'll get two.
 `~/.config/points/config.toml`; every key has a default, and
 [packaging/examples/config.toml](packaging/examples/config.toml) has them
 all. With no file, Points shows every device under its own name, never
-moves the output on its own, and mutes workspace 10. Name your devices and
+moves the output on its own, and mutes workspace 10 (plus streams launched
+under `xvfb-run`, and any cgroup globs in `[workspaces] muted_cgroups`). Name your devices and
 give it a route to have it follow the headset:
 
 ```toml

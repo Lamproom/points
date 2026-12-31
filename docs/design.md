@@ -231,7 +231,11 @@ or name) is held, tried twice at most when PipeWire never shows it held:
   Points set). When sending, a ledger app's mute is lifted wherever it
   plays.
 
-A stream with no window is left alone, and so is a mute you set yourself.
+A stream with no window is left alone unless its process sits in a
+`[workspaces] muted_cgroups` glob (empty by default) or was launched under
+`xvfb-run` (`[workspaces] mute_xvfb`, true by default). Such a stream is held
+the same way as a muted workspace's stream, works with `points listen`, and
+does not turn the lamp amber. A mute you set yourself is still left alone.
 
 **Hold to listen.** `points listen on [APP]` plays every held app (or one)
 on the real output until `points listen off`: bind them to a key's press

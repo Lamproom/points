@@ -1306,10 +1306,20 @@ fn mute_workspaces(d: &Shared, st: &mut State, owners: &wsmute::Owners) {
         .map(|n| {
             let muted = st.graph.level(n).is_some_and(|l| l.mute);
             let target = st.graph.target(n).map(|t| t.name.clone());
+            let pid = st.graph.stream_pid(n);
+            let forced = pid.and_then(|p| {
+                if wsmute::in_muted_cgroup(p, &st.cfg.workspaces.muted_cgroups, &wsmute::Proc) {
+                    Some(wsmute::ForcedHold::Cgroup)
+                } else if st.cfg.workspaces.mute_xvfb && wsmute::under_xvfb(p, &wsmute::Proc) {
+                    Some(wsmute::ForcedHold::Xvfb)
+                } else {
+                    None
+                }
+            });
             wsmute::Stream {
                 id: n.id,
                 app: n.app_name().to_string(),
-                pid: st.graph.stream_pid(n),
+                pid,
                 // What was just sent, until PipeWire says it happened.
                 muted: match st.sent_mutes.get(&n.id) {
                     Some((want, _)) if *want != muted => *want,
@@ -1321,6 +1331,7 @@ fn mute_workspaces(d: &Shared, st: &mut State, owners: &wsmute::Owners) {
                     Some((None, _)) => None,
                     None => target,
                 },
+                forced,
             }
         })
         .collect();
@@ -1347,13 +1358,13 @@ fn mute_workspaces(d: &Shared, st: &mut State, owners: &wsmute::Owners) {
     };
     for a in acts {
         match a {
-            wsmute::Act::Mute { id, app } => {
+            wsmute::Act::Mute { id, app, why } => {
                 let Some(first) = hold_again(st, id) else {
                     continue;
                 };
                 st.sent_mutes.insert(id, (true, Instant::now()));
                 if first {
-                    log(st, "mute", &app, "on a muted workspace");
+                    log(st, "mute", &app, why.as_reason_str());
                 }
                 exec(d, Cmd::Mute(id, true), &format!("muting {app}"));
             }
@@ -1362,7 +1373,7 @@ fn mute_workspaces(d: &Shared, st: &mut State, owners: &wsmute::Owners) {
                 log(st, "mute", &app, "unmuted: Points muted it before");
                 exec(d, Cmd::Mute(id, false), &format!("unmuting {app}"));
             }
-            wsmute::Act::Send { id, app, to } => {
+            wsmute::Act::Send { id, app, to, why } => {
                 let Some(first) = hold_again(st, id) else {
                     continue;
                 };
@@ -1373,7 +1384,7 @@ fn mute_workspaces(d: &Shared, st: &mut State, owners: &wsmute::Owners) {
                         st,
                         "ws",
                         &app,
-                        &format!("sent to {sink_label}: on a muted workspace"),
+                        &format!("sent to {sink_label}: {}", why.as_reason_str()),
                     );
                 }
                 exec(d, Cmd::Target(id, Some(to)), &format!("holding {app}"));
@@ -1383,11 +1394,23 @@ fn mute_workspaces(d: &Shared, st: &mut State, owners: &wsmute::Owners) {
                 if st.listening.contains(&id) {
                     st.quiet.insert(id);
                 } else {
+                    let has_window = st
+                        .graph
+                        .nodes
+                        .get(&id)
+                        .and_then(|n| st.graph.stream_pid(n))
+                        .and_then(|pid| owners.get(&pid))
+                        .and_then(Option::as_deref)
+                        .is_some();
                     log(
                         st,
                         "ws",
                         &app,
-                        "back to the default: off the muted workspace",
+                        if has_window {
+                            "back to the default: off the muted workspace"
+                        } else {
+                            "back to the default: no longer held"
+                        },
                     );
                 }
                 // Back where you sent the app, else to the default.

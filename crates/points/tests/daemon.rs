@@ -837,6 +837,55 @@ fn sway_workspace_mute_reacts_to_events() {
 }
 
 #[test]
+fn windowless_stream_in_muted_cgroup_is_held_and_listenable() {
+    let pid = std::process::id();
+    let cgroup_pat = std::fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .map(|l| l.splitn(3, ':').nth(2).unwrap_or(l).to_string())
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "*".into());
+    let cfg = format!("{CONFIG}\n[workspaces]\nmuted_cgroups = [\"{cgroup_pat}\"]\n");
+    let batch = format!(
+        r#"[
+ {{"id": 900, "type": "PipeWire:Interface:Client", "info": {{"props": {{"pipewire.sec.pid": {pid}}}}}}},
+ {{"id": 901, "type": "PipeWire:Interface:Node", "info": {{"state": "running",
+   "props": {{"media.class": "Stream/Output/Audio", "application.name": "mpv", "node.name": "mpv", "client.id": 900}},
+   "params": {{"Props": [{{"mute": false, "channelVolumes": [0.125, 0.125]}}]}}}}}},
+ {{"id": 902, "type": "PipeWire:Interface:Link", "info": {{"output-node-id": 901, "input-node-id": 83}}}}
+]"#
+    );
+    let d = Desk::build("cgroup", &batch, &[], &cfg, &|_| {});
+    d.wait_for(|| {
+        d.wpctl()
+            .contains("pw-metadata 901 target.object agents_mute")
+    });
+    let ls = d.run(&["ls", "--json"]);
+    assert!(
+        ls.contains("\"mpv\"") && ls.contains("\"held\": true"),
+        "{ls}"
+    );
+    let status = d.run(&["status", "--json"]);
+    assert!(
+        status.contains("\"level\": \"quiet\"") && !status.contains("\"level\": \"amber\""),
+        "{status}"
+    );
+    let _ = d.run(&["listen", "on"]);
+    d.wait_for(|| d.wpctl().contains("pw-metadata -d 901 target.object"));
+    let _ = d.run(&["listen", "off"]);
+    d.wait_for(|| {
+        d.wpctl()
+            .matches("pw-metadata 901 target.object agents_mute")
+            .count()
+            >= 2
+    });
+}
+
+#[test]
 fn hardware_controls_and_idempotent_workspace_mute() {
     let d = Desk::build("hardware", "", &[], CONFIG, &|dir| {
         let c5 = dir.join("sysfs/card5/device");

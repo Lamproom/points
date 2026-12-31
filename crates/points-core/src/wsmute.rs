@@ -116,6 +116,12 @@ impl Procs for ProcCache<'_> {
 pub trait Procs {
     fn exe(&self, pid: u32) -> Option<String>;
     fn parent(&self, pid: u32) -> Option<u32>;
+    fn cgroup(&self, _pid: u32) -> Option<String> {
+        None
+    }
+    fn cmdline(&self, _pid: u32) -> Option<Vec<String>> {
+        None
+    }
 }
 
 /// The real `/proc`.
@@ -137,6 +143,71 @@ impl Procs for Proc {
             .parse()
             .ok()
     }
+
+    fn cgroup(&self, pid: u32) -> Option<String> {
+        std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()
+    }
+
+    fn cmdline(&self, pid: u32) -> Option<Vec<String>> {
+        let bytes = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let args = bytes
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect();
+        Some(args)
+    }
+}
+
+/// Whether `pid` sits inside a cgroup matching any glob in `patterns`.
+pub fn in_muted_cgroup(pid: u32, patterns: &[String], procs: &dyn Procs) -> bool {
+    if patterns.is_empty() {
+        return false;
+    }
+    let Some(cgroup) = procs.cgroup(pid) else {
+        return false;
+    };
+    for line in cgroup.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let path = line.splitn(3, ':').nth(2).unwrap_or(line);
+        if patterns.iter().any(|p| crate::config::glob(p, path)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `pid` or an ancestor was launched through `xvfb-run`.
+pub fn under_xvfb(pid: u32, procs: &dyn Procs) -> bool {
+    fn base(s: &str) -> &str {
+        s.rsplit('/').next().unwrap_or(s)
+    }
+    let mut cur = pid;
+    let mut hops = 0;
+    while cur > 1 && hops < 64 {
+        if let Some(argv) = procs.cmdline(cur)
+            && let Some(first) = argv.first()
+        {
+            let bin = base(first);
+            let is_shell = matches!(bin, "sh" | "bash" | "dash" | "ash");
+            if bin == "xvfb-run" || (is_shell && argv.get(1).is_some_and(|a| base(a) == "xvfb-run"))
+            {
+                return true;
+            }
+        }
+        let Some(parent) = procs.parent(cur) else {
+            break;
+        };
+        if parent == cur {
+            break;
+        }
+        cur = parent;
+        hops += 1;
+    }
+    false
 }
 
 /// The windows that own a stream from `pid`.
@@ -178,6 +249,40 @@ pub enum Hold {
     Send(String),
 }
 
+/// A non-workspace rule that holds a stream even without a compositor window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForcedHold {
+    Cgroup,
+    Xvfb,
+}
+
+/// Why Points holds a stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldReason {
+    Workspace,
+    Cgroup,
+    Xvfb,
+}
+
+impl From<ForcedHold> for HoldReason {
+    fn from(value: ForcedHold) -> Self {
+        match value {
+            ForcedHold::Cgroup => HoldReason::Cgroup,
+            ForcedHold::Xvfb => HoldReason::Xvfb,
+        }
+    }
+}
+
+impl HoldReason {
+    pub fn as_reason_str(self) -> &'static str {
+        match self {
+            HoldReason::Workspace => "on a muted workspace",
+            HoldReason::Cgroup => "in a muted cgroup",
+            HoldReason::Xvfb => "under Xvfb",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Stream {
     pub id: u32,
@@ -186,6 +291,8 @@ pub struct Stream {
     pub muted: bool,
     /// The `node.name` of the device it plays on.
     pub target: Option<String>,
+    /// Held by a non-workspace rule (muted cgroup or `xvfb-run`).
+    pub forced: Option<ForcedHold>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,6 +300,7 @@ pub enum Act {
     Mute {
         id: u32,
         app: String,
+        why: HoldReason,
     },
     Unmute {
         id: u32,
@@ -203,6 +311,7 @@ pub enum Act {
         id: u32,
         app: String,
         to: String,
+        why: HoldReason,
     },
     /// Back to the default.
     Return {
@@ -239,41 +348,48 @@ pub fn reconcile_with(
     ledger.ours.retain(|id| live.contains(id));
     let mut acts = vec![];
     for s in streams {
-        let Some(spots) = s
+        let spots = s
             .pid
             .and_then(|pid| owners.get(&pid))
-            .and_then(Option::as_deref)
-        else {
+            .and_then(Option::as_deref);
+        if spots.is_none() && s.forced.is_none() && !ledger.ours.contains(&s.id) {
             continue;
-        };
+        }
         // A process with windows on several workspaces is held only when
         // every one of them is muted.
-        let wants = !spots.is_empty()
-            && !listening.contains(&s.id)
-            && spots
-                .iter()
-                .all(|keys| keys.iter().any(|k| muted.contains(k)));
+        let ws_wants = spots.is_some_and(|spots| {
+            !spots.is_empty()
+                && spots
+                    .iter()
+                    .all(|keys| keys.iter().any(|k| muted.contains(k)))
+        });
+        let reason = if ws_wants {
+            Some(HoldReason::Workspace)
+        } else {
+            s.forced.map(HoldReason::from)
+        };
+        let why = reason.filter(|_| !listening.contains(&s.id));
         let (id, app) = (s.id, s.app.clone());
         // A mute of ours (this run, or stored by WirePlumber from an
         // earlier one) is lifted wherever the app plays, unless muting is
         // how it is held here.
         let ours_muted = s.muted && (ledger.ours.contains(&id) || ledger.apps.contains(&s.app));
-        match hold {
-            Hold::Mute if wants => {
+        match (hold, why) {
+            (Hold::Mute, Some(why)) => {
                 ledger.ours.insert(id);
                 if !s.muted {
                     ledger.apps.insert(app.clone());
-                    acts.push(Act::Mute { id, app });
+                    acts.push(Act::Mute { id, app, why });
                 }
             }
-            Hold::Mute => {
+            (Hold::Mute, None) => {
                 if ours_muted {
                     ledger.ours.remove(&id);
                     ledger.apps.remove(&s.app);
                     acts.push(Act::Unmute { id, app });
                 }
             }
-            Hold::Send(sink) => {
+            (Hold::Send(sink), maybe_why) => {
                 if ours_muted {
                     ledger.apps.remove(&s.app);
                     acts.push(Act::Unmute {
@@ -281,13 +397,14 @@ pub fn reconcile_with(
                         app: app.clone(),
                     });
                 }
-                if wants {
+                if let Some(why) = maybe_why {
                     ledger.ours.insert(id);
                     if s.target.as_deref() != Some(sink.as_str()) {
                         acts.push(Act::Send {
                             id,
                             app,
                             to: sink.clone(),
+                            why,
                         });
                     }
                 } else if ledger.ours.remove(&id) && s.target.as_deref() == Some(sink.as_str()) {
@@ -340,6 +457,7 @@ mod tests {
             pid: Some(pid),
             muted,
             target: Some("desk".into()),
+            forced: None,
         }
     }
 
@@ -383,7 +501,8 @@ mod tests {
             acts,
             vec![Act::Mute {
                 id: 7,
-                app: "Game".into()
+                app: "Game".into(),
+                why: HoldReason::Workspace,
             }]
         );
         assert!(ledger.apps.contains("Game"));
@@ -519,7 +638,8 @@ mod tests {
             vec![Act::Send {
                 id: 7,
                 app: "Game".into(),
-                to: "agents_mute".into()
+                to: "agents_mute".into(),
+                why: HoldReason::Workspace,
             }]
         );
         assert!(ledger.apps.is_empty(), "nothing stored, nothing owed");
@@ -620,10 +740,196 @@ mod tests {
                 Act::Send {
                     id: 9,
                     app: "Game".into(),
-                    to: "agents_mute".into()
+                    to: "agents_mute".into(),
+                    why: HoldReason::Workspace,
                 }
             ]
         );
         assert!(ledger.apps.is_empty());
+    }
+
+    #[test]
+    fn matches_muted_cgroups_and_xvfb_ancestors() {
+        struct Rich {
+            parents: BTreeMap<u32, u32>,
+            cgroups: BTreeMap<u32, &'static str>,
+            cmdlines: BTreeMap<u32, Vec<&'static str>>,
+        }
+        impl Procs for Rich {
+            fn exe(&self, _: u32) -> Option<String> {
+                None
+            }
+            fn parent(&self, pid: u32) -> Option<u32> {
+                self.parents.get(&pid).copied()
+            }
+            fn cgroup(&self, pid: u32) -> Option<String> {
+                self.cgroups.get(&pid).map(|s| (*s).into())
+            }
+            fn cmdline(&self, pid: u32) -> Option<Vec<String>> {
+                self.cmdlines
+                    .get(&pid)
+                    .map(|v| v.iter().map(|s| (*s).into()).collect())
+            }
+        }
+        let r = Rich {
+            parents: [(20, 10), (10, 1), (30, 1), (40, 30), (50, 1)].into(),
+            cgroups: [
+                (
+                    10,
+                    "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-t3code.slice/app-t3code-agents.slice/t3code-acp-1.scope\n",
+                ),
+                (
+                    20,
+                    "0::/user.slice/user-1000.slice/user@1000.service/app.slice/switchyard-exec_demo.service\n",
+                ),
+                (
+                    30,
+                    "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-com.t3tools.T3Code.slice/app-com.t3tools.T3Code-1.scope\n",
+                ),
+                (
+                    40,
+                    "0::/user.slice/user-1000.slice/user@1000.service/app.slice/kitty.scope\n",
+                ),
+            ]
+            .into(),
+            cmdlines: [
+                (10, vec!["/bin/sh", "/usr/bin/xvfb-run", "-a", "godot"]),
+                (20, vec!["/usr/bin/godot", "--rendering-driver", "opengl3"]),
+                (30, vec!["grep", "xvfb-run", "Makefile"]),
+                (40, vec!["/usr/bin/godot"]),
+                (50, vec!["xvfb-run", "godot"]),
+            ]
+            .into(),
+        };
+        let pats = vec![
+            "*app-t3code-agents.slice*".to_string(),
+            "*switchyard-*".to_string(),
+        ];
+        assert!(in_muted_cgroup(10, &pats, &r));
+        assert!(in_muted_cgroup(20, &pats, &r));
+        assert!(!in_muted_cgroup(30, &pats, &r));
+        assert!(!in_muted_cgroup(40, &pats, &r));
+        assert!(!in_muted_cgroup(10, &[], &r));
+
+        assert!(under_xvfb(20, &r));
+        assert!(under_xvfb(50, &r));
+        assert!(!under_xvfb(30, &r));
+        assert!(!under_xvfb(40, &r));
+    }
+
+    #[test]
+    fn holds_windowless_forced_streams_and_honors_listen() {
+        let p = procs();
+        let muted = ws(&["10"]);
+        let send = Hold::Send("agents_mute".into());
+        let mut ledger = Ledger::default();
+        let windows = Windows::new();
+        let cgroup_stream = Stream {
+            forced: Some(ForcedHold::Cgroup),
+            ..stream(11, "Godot", 500, false)
+        };
+        let xvfb_stream = Stream {
+            forced: Some(ForcedHold::Xvfb),
+            ..stream(12, "Shot", 500, false)
+        };
+        let plain_windowless = stream(13, "mpv", 500, false);
+
+        let acts = reconcile(
+            &[
+                cgroup_stream.clone(),
+                xvfb_stream.clone(),
+                plain_windowless.clone(),
+            ],
+            &windows,
+            &muted,
+            &send,
+            &none(),
+            &mut ledger,
+            &p,
+        );
+        assert_eq!(
+            acts,
+            vec![
+                Act::Send {
+                    id: 11,
+                    app: "Godot".into(),
+                    to: "agents_mute".into(),
+                    why: HoldReason::Cgroup,
+                },
+                Act::Send {
+                    id: 12,
+                    app: "Shot".into(),
+                    to: "agents_mute".into(),
+                    why: HoldReason::Xvfb,
+                },
+            ]
+        );
+        assert!(ledger.ours.contains(&11));
+        assert!(ledger.ours.contains(&12));
+        assert!(!ledger.ours.contains(&13));
+
+        // Listen releases the held stream; unlistening re-holds it.
+        let held_cgroup = Stream {
+            target: Some("agents_mute".into()),
+            ..cgroup_stream.clone()
+        };
+        let listen_set: BTreeSet<u32> = [11].into();
+        let acts = reconcile(
+            std::slice::from_ref(&held_cgroup),
+            &windows,
+            &muted,
+            &send,
+            &listen_set,
+            &mut ledger,
+            &p,
+        );
+        assert_eq!(
+            acts,
+            vec![Act::Return {
+                id: 11,
+                app: "Godot".into(),
+            }]
+        );
+        let acts = reconcile(
+            std::slice::from_ref(&cgroup_stream),
+            &windows,
+            &muted,
+            &send,
+            &none(),
+            &mut ledger,
+            &p,
+        );
+        assert_eq!(
+            acts,
+            vec![Act::Send {
+                id: 11,
+                app: "Godot".into(),
+                to: "agents_mute".into(),
+                why: HoldReason::Cgroup,
+            }]
+        );
+
+        // If the rule no longer matches, the held stream returns.
+        let cleared = Stream {
+            forced: None,
+            ..held_cgroup
+        };
+        let acts = reconcile(
+            &[cleared],
+            &windows,
+            &muted,
+            &send,
+            &none(),
+            &mut ledger,
+            &p,
+        );
+        assert_eq!(
+            acts,
+            vec![Act::Return {
+                id: 11,
+                app: "Godot".into(),
+            }]
+        );
+        assert!(!ledger.ours.contains(&11));
     }
 }

@@ -396,7 +396,11 @@ fn ls(json: bool) -> Result<i32> {
             let muted = if a.listening {
                 " (held: listening)"
             } else if a.held {
-                " (held: muted workspace)"
+                if a.workspace.is_some() {
+                    " (held: muted workspace)"
+                } else {
+                    " (held)"
+                }
             } else if a.muted {
                 " (muted)"
             } else {
@@ -628,7 +632,11 @@ fn rules(args: &[String]) -> Result<i32> {
                 }
                 let now = a.target.as_deref().unwrap_or("nothing");
                 let verdict = if a.held {
-                    "held by a muted workspace".to_string()
+                    if a.workspace.is_some() {
+                        "held by a muted workspace".to_string()
+                    } else {
+                        "held by a cgroup or Xvfb rule".to_string()
+                    }
                 } else if let Some(p) = &a.pinned {
                     format!("sent to {p} by you")
                 } else {

@@ -1240,11 +1240,15 @@ impl Board {
             describe(
                 &r.root,
                 &if a.held {
-                    format!(
-                        "{} is held: its windows are on a muted workspace ({})",
-                        a.app,
-                        a.target.as_deref().unwrap_or("muted")
-                    )
+                    let target = a.target.as_deref().unwrap_or("muted");
+                    if a.workspace.is_some() {
+                        format!(
+                            "{} is held: its windows are on a muted workspace ({target})",
+                            a.app
+                        )
+                    } else {
+                        format!("{} is held ({target})", a.app)
+                    }
                 } else {
                     a.app.clone()
                 },
