@@ -25,7 +25,7 @@ pub enum Class {
 }
 
 impl Class {
-    fn parse(media_class: &str) -> Option<Class> {
+    pub fn parse(media_class: &str) -> Option<Class> {
         match media_class {
             "Audio/Sink" | "Audio/Duplex" => Some(Class::Sink),
             "Audio/Source" | "Audio/Source/Virtual" => Some(Class::Source),
@@ -823,6 +823,142 @@ impl Graph {
             };
         }
         changed
+    }
+
+    /// Inserts or replaces a node, keeping its previous `level` when the new
+    /// snapshot has none.
+    pub fn upsert_node(&mut self, id: u32, node: Node) -> bool {
+        self.store_node(id, node)
+    }
+
+    pub fn remove_node(&mut self, id: u32) -> bool {
+        self.nodes.remove(&id).is_some()
+    }
+
+    /// Updates a node's volume/mute from a `Props` param pod.
+    pub fn set_node_level(
+        &mut self,
+        id: u32,
+        channels: Option<Vec<f64>>,
+        mute: Option<bool>,
+    ) -> bool {
+        let Some(node) = self.nodes.get_mut(&id) else {
+            return false;
+        };
+        let next = if let Some(ch) = channels {
+            Some(Level {
+                channels: ch,
+                mute: mute.unwrap_or(false),
+            })
+        } else if let Some(m) = mute {
+            node.level.as_ref().map(|l| Level {
+                channels: l.channels.clone(),
+                mute: m,
+            })
+        } else {
+            return false;
+        };
+        if node.level == next {
+            return false;
+        }
+        node.level = next;
+        true
+    }
+
+    /// Inserts or replaces a device, keeping its previous routes when `routes`
+    /// is `None`.
+    pub fn upsert_device(&mut self, id: u32, routes: Option<Vec<Route>>) -> bool {
+        self.store_device(id, routes)
+    }
+
+    /// Inserts or replaces one route on a device, matching `(device, output)`.
+    pub fn upsert_device_route(&mut self, id: u32, route: Route) -> bool {
+        let dev = self
+            .devices
+            .entry(id)
+            .or_insert_with(|| Device { id, routes: vec![] });
+        if let Some(existing) = dev
+            .routes
+            .iter_mut()
+            .find(|r| r.device == route.device && r.output == route.output)
+        {
+            if *existing == route {
+                return false;
+            }
+            *existing = route;
+            return true;
+        }
+        dev.routes.push(route);
+        true
+    }
+
+    pub fn remove_device(&mut self, id: u32) -> bool {
+        self.devices.remove(&id).is_some()
+    }
+
+    pub fn upsert_client(&mut self, id: u32, pid: Option<u32>) -> bool {
+        self.store_client(id, pid)
+    }
+
+    pub fn upsert_link(&mut self, id: u32, from: u32, to: u32) -> bool {
+        self.store_link(id, from, to)
+    }
+
+    /// Records the object id of the `default` metadata global.
+    pub fn set_defaults_id(&mut self, id: u32) -> bool {
+        if self.defaults_id == Some(id) {
+            return false;
+        }
+        let changed = !self.defaults.is_empty();
+        self.defaults.clear();
+        self.defaults_id = Some(id);
+        changed
+    }
+
+    /// Updates or removes one subject-0 entry on the `default` metadata global.
+    pub fn set_default_entry(&mut self, id: u32, key: &str, value: Option<String>) -> bool {
+        if self.defaults_id != Some(id) {
+            return false;
+        }
+        match value {
+            None => self.defaults.remove(key).is_some(),
+            Some(v) => {
+                if self.defaults.get(key) == Some(&v) {
+                    return false;
+                }
+                self.defaults.insert(key.to_string(), v);
+                true
+            }
+        }
+    }
+
+    /// Clears all entries on the `default` metadata global.
+    pub fn clear_defaults(&mut self, id: u32) -> bool {
+        if self.defaults_id != Some(id) {
+            return false;
+        }
+        let changed = !self.defaults.is_empty();
+        self.defaults.clear();
+        changed
+    }
+
+    /// Removes any tracked object by PipeWire global id.
+    pub fn remove_object(&mut self, id: u32) -> bool {
+        self.remove(id)
+    }
+
+    /// Extracts the name string from a PipeWire metadata property value.
+    pub fn parse_metadata_value(raw: &str) -> String {
+        match serde_json::from_str::<Value>(raw) {
+            Ok(Value::Object(map)) => map
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            Ok(Value::String(s)) => s,
+            Ok(_) => String::new(),
+            Err(_) => raw.to_string(),
+        }
     }
 
     fn remove(&mut self, id: u32) -> bool {

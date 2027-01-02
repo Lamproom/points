@@ -195,8 +195,8 @@ impl Default for MeetingConfig {
 pub struct CardsConfig {
     /// A card when Points moves the output or input on its own.
     pub route: bool,
-    /// The program that sends them, libnotify's `notify-send` or one that
-    /// takes the same flags.
+    /// Optional sender override taking `notify-send` flags. Empty (or legacy
+    /// `"notify-send"`) sends natively over D-Bus `org.freedesktop.Notifications`.
     pub program: String,
 }
 
@@ -204,7 +204,7 @@ impl Default for CardsConfig {
     fn default() -> Self {
         CardsConfig {
             route: true,
-            program: "notify-send".into(),
+            program: String::new(),
         }
     }
 }
