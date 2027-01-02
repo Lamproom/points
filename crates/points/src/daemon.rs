@@ -9,6 +9,7 @@
 //! sibling that is away.
 
 use crate::hypr;
+use crate::notify::Card;
 use crate::presence::{self, Heard};
 use crate::pw::{self, Cmd};
 use anyhow::Result;
@@ -31,7 +32,7 @@ pub struct State {
     cfg: Config,
     cfg_error: Option<String>,
     graph: Graph,
-    /// pw-dump is running and has sent its first dump.
+    /// PipeWire graph monitor is connected and has sent its first snapshot.
     live: bool,
     /// When `live` last turned true, to suppress boot-settle OSD flashes.
     live_since: Option<Instant>,
@@ -660,16 +661,6 @@ fn back_to(st: &State, class: Class) -> Option<(String, String)> {
     Some((n.name.clone(), route::short(&st.cfg, key, Some(n))))
 }
 
-/// A route change to tell as a notification.
-struct Card {
-    program: String,
-    output: bool,
-    label: String,
-    why: String,
-    /// Where "Back to" goes: the node's name and its short name.
-    back: Option<(String, String)>,
-}
-
 /// A route change as a notification card (Telegraph's drawer keeps it),
 /// with "Back to Desk" when there was somewhere to go back to.
 fn card(
@@ -692,81 +683,9 @@ fn card(
     });
 }
 
-/// Sends the cards, off the lock. One at a time: each replaces the last,
-/// whose undo would be stale.
+/// Sends route cards off the lock via `crate::notify`.
 fn card_thread(d: Shared, rx: mpsc::Receiver<Card>) {
-    // The card on screen: its notification id, and the pid of the
-    // `notify-send` waiting for its action.
-    let shown: Arc<Mutex<(Option<u32>, Option<u32>)>> = Arc::default();
-    let on = |s: &Mutex<(Option<u32>, Option<u32>)>| *s.lock().unwrap_or_else(|e| e.into_inner());
-    for c in rx {
-        let (id, pid) = on(&shown);
-        if let Some(pid) = pid {
-            // SAFETY: a signal to the notify-send this daemon started.
-            unsafe {
-                libc::kill(pid as libc::pid_t, libc::SIGTERM);
-            }
-        }
-        let mut cmd = std::process::Command::new(&c.program);
-        cmd.args(["--app-name=Points", "--urgency=low", "--print-id"])
-            .arg(format!(
-                "--icon={}",
-                if c.output {
-                    "audio-speakers"
-                } else {
-                    "audio-input-microphone"
-                }
-            ))
-            .arg("--hint=string:category:device");
-        if let Some(id) = id {
-            cmd.arg(format!("--replace-id={id}"));
-        }
-        if let Some((_, back_label)) = &c.back {
-            cmd.arg(format!("--action=undo=Back to {back_label}"));
-        }
-        let title = format!(
-            "{} {}",
-            if c.output { "Sound on" } else { "Mic on" },
-            c.label
-        );
-        cmd.arg(title).arg(&c.why);
-        cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("points: cannot send a card: {e}");
-                continue;
-            }
-        };
-        let pid = child.id();
-        shown.lock().unwrap_or_else(|e| e.into_inner()).1 = Some(pid);
-        let Some(out) = child.stdout.take() else {
-            continue;
-        };
-        let (d, shown) = (d.clone(), shown.clone());
-        std::thread::spawn(move || {
-            for line in BufReader::new(out).lines() {
-                let Ok(line) = line else {
-                    break;
-                };
-                let line = line.trim();
-                if let Ok(id) = line.parse::<u32>() {
-                    shown.lock().unwrap_or_else(|e| e.into_inner()).0 = Some(id);
-                } else if line == "undo"
-                    && let Some((name, _)) = &c.back
-                {
-                    put_back(&d, c.output, name);
-                }
-            }
-            let _ = child.wait();
-            let mut s = shown.lock().unwrap_or_else(|e| e.into_inner());
-            if s.1 == Some(pid) {
-                s.1 = None;
-            }
-        });
-    }
+    crate::notify::run_card_thread(rx, move |output, name| put_back(&d, output, &name));
 }
 
 /// A card's "Back to": makes `name` the default again.
@@ -1147,38 +1066,7 @@ fn clear_stored(d: &Shared, entry: &points_core::wpstate::Stored) -> Result<(), 
     static JOB: AtomicU32 = AtomicU32::new(0);
     let job = JOB.fetch_add(1, Ordering::Relaxed);
     let tag = format!("points-clear-{}-{job}", std::process::id());
-    let quote = |v: &str| format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""));
-    let props = format!(
-        "{{ {}={} node.name={} media.name=\"Points clearing a stored mute\" }}",
-        entry.key,
-        quote(&entry.value),
-        quote(&tag)
-    );
-    let mut cmd = std::process::Command::new("pw-cat");
-    cmd.arg(if entry.input {
-        "--record"
-    } else {
-        "--playback"
-    })
-    .args([
-        "--raw",
-        "--format",
-        "s16",
-        "--rate",
-        "48000",
-        "--channels",
-        "2",
-    ])
-    .args(["-P", &props, "-"])
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null());
-    if entry.input {
-        cmd.stdin(std::process::Stdio::null());
-    } else {
-        let zero = std::fs::File::open("/dev/zero").map_err(|e| e.to_string())?;
-        cmd.stdin(zero);
-    }
-    let mut child = cmd.spawn().map_err(|e| format!("cannot run pw-cat: {e}"))?;
+    let stream = pw::SilentStream::start(&entry.key, &entry.value, &tag, entry.input)?;
     let end = Instant::now() + Duration::from_secs(6);
     let mut sent = false;
     let mut first: Option<Instant> = None;
@@ -1186,8 +1074,8 @@ fn clear_stored(d: &Shared, entry: &points_core::wpstate::Stored) -> Result<(), 
         if Instant::now() > end {
             break Err("WirePlumber did not answer in time".to_string());
         }
-        if let Ok(Some(status)) = child.try_wait() {
-            break Err(format!("pw-cat ended ({status})"));
+        if let Some(err) = stream.failed() {
+            break Err(err);
         }
         let state = {
             let st = d.lock();
@@ -1222,8 +1110,7 @@ fn clear_stored(d: &Shared, entry: &points_core::wpstate::Stored) -> Result<(), 
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(stream);
     result
 }
 
@@ -2256,16 +2143,18 @@ fn forget_graph(st: &mut State) {
 
 fn graph_thread(d: Shared) {
     loop {
-        let why = pw::monitor(|batch| {
-            let mut st = d.lock();
+        let dd = d.clone();
+        let why = pw::monitor(move |graph| {
+            let mut st = dd.lock();
             let first = !st.live;
-            let changed = st.graph.apply_raw(&batch);
+            let changed = first || st.graph != graph;
+            st.graph = graph;
             st.live = true;
             if first {
                 st.live_since = Some(Instant::now());
             }
-            if first || changed {
-                react(&d, &mut st);
+            if changed {
+                react(&dd, &mut st);
             }
         });
         eprintln!("points: {why}; reading PipeWire again in 2s");

@@ -412,64 +412,6 @@ fn ls(json: bool) -> Result<i32> {
     Ok(0)
 }
 
-/// A tone as a WAV: 48 kHz, 16-bit stereo, `secs` long at `hz`, quiet
-/// (a quarter of full scale) with 20 ms fades so it does not click.
-fn tone(hz: f64, secs: f64) -> Vec<u8> {
-    let rate = 48_000u32;
-    let n = (secs * rate as f64) as u32;
-    let fade = (0.02 * rate as f64) as u32;
-    let data_len = n * 4;
-    let mut w = Vec::with_capacity(44 + data_len as usize);
-    w.extend_from_slice(b"RIFF");
-    w.extend_from_slice(&(36 + data_len).to_le_bytes());
-    w.extend_from_slice(b"WAVEfmt ");
-    w.extend_from_slice(&16u32.to_le_bytes());
-    w.extend_from_slice(&1u16.to_le_bytes());
-    w.extend_from_slice(&2u16.to_le_bytes());
-    w.extend_from_slice(&rate.to_le_bytes());
-    w.extend_from_slice(&(rate * 4).to_le_bytes());
-    w.extend_from_slice(&4u16.to_le_bytes());
-    w.extend_from_slice(&16u16.to_le_bytes());
-    w.extend_from_slice(b"data");
-    w.extend_from_slice(&data_len.to_le_bytes());
-    for i in 0..n {
-        let env = (i.min(n - i) as f64 / fade as f64).min(1.0);
-        let v = (std::f64::consts::TAU * hz * i as f64 / rate as f64).sin() * 0.25 * env;
-        let sample = (v * i16::MAX as f64) as i16;
-        w.extend_from_slice(&sample.to_le_bytes());
-        w.extend_from_slice(&sample.to_le_bytes());
-    }
-    w
-}
-
-/// Plays a WAV on one output (by `node.name`), at most 5 seconds.
-fn play_on(node: &str, wav: &std::path::Path) -> Result<()> {
-    let mut child = std::process::Command::new("pw-play")
-        .args(["--target", node])
-        .args(["-P", "{ application.name=\"Points probe\" }"])
-        .arg(wav)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| anyhow!("cannot run pw-play: {e}"))?;
-    let end = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Some(status) = child.try_wait()? {
-            if status.success() {
-                return Ok(());
-            }
-            return Err(anyhow!("pw-play failed ({status})"));
-        }
-        if std::time::Instant::now() > end {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(anyhow!("pw-play did not finish"));
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
 /// `points probe [NAME]`: a short tone on each output in turn (or the one
 /// named), asking which one you heard. Silent devices, and ones known off
 /// or asleep, are skipped.
@@ -491,15 +433,11 @@ fn probe(name: &str) -> Result<i32> {
     if list.is_empty() {
         return Err(anyhow!("no output to probe"));
     }
-    let dir = paths::runtime_dir();
-    let _ = paths::private_dir(&dir);
     let ask = unsafe { libc::isatty(0) == 1 };
     let mut out = std::io::stdout().lock();
     for (i, e) in list.iter().enumerate() {
         // A different pitch per device, rising: A4, C#5, F5...
         let hz = 440.0 * 2f64.powf(4.0 * i as f64 / 12.0);
-        let wav = dir.join(format!("probe-{}.wav", std::process::id()));
-        std::fs::write(&wav, tone(hz, 0.6))?;
         loop {
             write!(
                 out,
@@ -510,7 +448,7 @@ fn probe(name: &str) -> Result<i32> {
                 e.description
             )?;
             out.flush()?;
-            let played = play_on(&e.name, &wav);
+            let played = crate::pw::play_tone(&e.name, hz, 0.6).map_err(|err| anyhow!(err));
             if let Err(err) = &played {
                 writeln!(out, "{err:#}")?;
                 break;
@@ -526,19 +464,14 @@ fn probe(name: &str) -> Result<i32> {
             std::io::stdin().read_line(&mut answer)?;
             match answer.trim().to_lowercase().as_str() {
                 "y" | "yes" => {
-                    let _ = std::fs::remove_file(&wav);
                     writeln!(out, "That was {} ({}, id {}).", e.label, e.name, e.id)?;
                     return Ok(0);
                 }
                 "r" | "repeat" => continue,
-                "q" | "quit" => {
-                    let _ = std::fs::remove_file(&wav);
-                    return Ok(1);
-                }
+                "q" | "quit" => return Ok(1),
                 _ => break,
             }
         }
-        let _ = std::fs::remove_file(&wav);
     }
     if ask {
         writeln!(
@@ -861,18 +794,16 @@ fn doctor(json: bool) -> Result<i32> {
     } else {
         checks.push(("daemon", "fail", "not running".into()));
     }
-    let card = cfg.cards.route.then_some(cfg.cards.program.as_str());
+    let custom_card = (cfg.cards.route && !crate::notify::use_native(&cfg.cards.program))
+        .then_some(cfg.cards.program.as_str());
     let tools = [
         ("wpctl", "fail", "it changes volumes, mutes and defaults"),
-        ("pw-dump", "fail", "it says what plays where"),
         ("pw-metadata", "fail", "it sends an app to a device"),
-        ("pw-cat", "warn", "it clears a stored mute"),
-        ("pw-play", "warn", "points probe plays with it"),
     ];
     let mut missing = false;
     for (tool, level, what) in tools
         .into_iter()
-        .chain(card.map(|c| (c, "warn", "it shows the route cards")))
+        .chain(custom_card.map(|c| (c, "warn", "it shows the route cards")))
     {
         if crate::presence::find(tool).is_none() {
             missing = true;
@@ -881,6 +812,10 @@ fn doctor(json: bool) -> Result<i32> {
     }
     if !missing {
         checks.push(("tools", "ok", "every program Points runs is here".into()));
+    }
+    if cfg.cards.route && crate::notify::use_native(&cfg.cards.program) {
+        let (ok, detail) = crate::notify::check_dbus_notifications();
+        checks.push(("cards", if ok { "ok" } else { "warn" }, detail));
     }
     if crate::presence::find("amixer").is_some() {
         let cards = crate::hardware::discover_cards();

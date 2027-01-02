@@ -1,14 +1,20 @@
-//! The real daemon and CLI against stand-ins: `pw-dump` prints a dump of a
-//! real desk and waits, `wpctl` writes what it was asked to a file, and
-//! Coupler is a socket that follows its daemon's contract (a line per
-//! device, then one when the headset turns on). Nothing here reaches the desktop's
-//! PipeWire, Hyprland or Coupler.
+//! The real daemon and CLI against stand-ins: a Unix socket (`POINTS_GRAPH_SOCKET`)
+//! serves PipeWire graph batches of a real desk, `wpctl` and `pw-metadata` write
+//! what they were asked to a file, Coupler is a socket that follows its daemon's
+//! contract (a line per device, then one when the headset turns on), and the route
+//! card test runs a private `dbus-daemon`. Nothing here reaches the desktop's
+//! PipeWire, session bus, Hyprland or Coupler.
 
 #![cfg(target_os = "linux")]
 
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use zbus::{OwnedVariant, interface};
 
 const BIN: &str = env!("CARGO_BIN_EXE_points");
 
@@ -23,6 +29,86 @@ impl Drop for Desk {
         let _ = self.daemon.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+struct PrivateBus {
+    child: Child,
+    address: String,
+}
+
+impl Drop for PrivateBus {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn start_bus(dir: &Path) -> PrivateBus {
+    let conf = dir.join("bus.conf");
+    std::fs::write(
+        &conf,
+        format!(
+            r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:dir={}</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#,
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let mut child = Command::new("dbus-daemon")
+        .arg(format!("--config-file={}", conf.display()))
+        .args(["--nofork", "--nopidfile", "--print-address=1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("dbus-daemon is needed for route card test");
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    PrivateBus {
+        child,
+        address: line.trim().to_string(),
+    }
+}
+
+/// Serves `fixture`, waits 300 ms, sends `batch` if non-empty, then holds the
+/// connection open until the client disconnects.
+fn serve_graph_socket(sock: &Path, fixture: &Path, batch: &str) {
+    let _ = std::fs::remove_file(sock);
+    let listener = UnixListener::bind(sock).unwrap();
+    let initial = std::fs::read(fixture).unwrap();
+    let extra = batch.as_bytes().to_vec();
+    std::thread::spawn(move || {
+        for incoming in listener.incoming() {
+            let Ok(mut s) = incoming else { break };
+            if s.write_all(&initial).is_err() || s.flush().is_err() {
+                continue;
+            }
+            if !extra.is_empty() {
+                std::thread::sleep(Duration::from_millis(300));
+                if s.write_all(&extra).is_err() || s.flush().is_err() {
+                    continue;
+                }
+            }
+            let mut buf = [0u8; 16];
+            while let Ok(n) = s.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+            }
+        }
+    });
 }
 
 fn script(path: &Path, body: &str) {
@@ -102,7 +188,7 @@ impl Desk {
         Desk::with(name, "")
     }
 
-    /// A desk whose `pw-dump` sends `batch` after the first dump.
+    /// A desk whose graph socket sends `batch` after the first dump.
     fn with(name: &str, batch: &str) -> Desk {
         Desk::build(name, batch, &[], CONFIG, &|_| {})
     }
@@ -127,27 +213,9 @@ impl Desk {
         }
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../points-core/fixtures/pw-dump.json");
-        let extra = dir.join("batch.json");
-        std::fs::write(&extra, batch).unwrap();
-        script(
-            &bin.join("pw-dump"),
-            &format!(
-                "cat '{}'\nsleep 0.3\ncat '{}'\nexec sleep 30",
-                fixture.display(),
-                extra.display()
-            ),
-        );
         script(
             &bin.join("wpctl"),
             &format!("echo \"$*\" >> '{}'", dir.join("wpctl.log").display()),
-        );
-        // Never the desktop's notifications: a card is a line in a file.
-        script(
-            &bin.join("notify-send"),
-            &format!(
-                "echo \"$*\" >> '{}'\necho 7\nexec sleep 30",
-                dir.join("cards.log").display()
-            ),
         );
         script(
             &bin.join("pw-metadata"),
@@ -159,7 +227,14 @@ impl Desk {
         coupler(&dir, &[(0, false), (1000, true)], Duration::from_secs(30));
         std::fs::write(dir.join("config/config.toml"), config).unwrap();
         before(&dir);
-        let daemon = cmd(&dir).arg("daemon").spawn().unwrap();
+        if !dir.join("graph.sock").exists() {
+            serve_graph_socket(&dir.join("graph.sock"), &fixture, batch);
+        }
+        let mut c = cmd(&dir);
+        if let Ok(addr) = std::fs::read_to_string(dir.join("dbus.addr")) {
+            c.env("DBUS_SESSION_BUS_ADDRESS", addr.trim());
+        }
+        let daemon = c.arg("daemon").spawn().unwrap();
         let d = Desk { dir, daemon };
         // Up, and the graph read.
         d.wait_for(|| {
@@ -213,6 +288,10 @@ fn cmd(dir: &Path) -> Command {
         .env("POINTS_NO_BOARD", "1")
         .env("POINTS_WIREPLUMBER_DIR", dir.join("wp"))
         .env("POINTS_PEERS_DIR", dir.join("peers"))
+        .env("POINTS_GRAPH_SOCKET", dir.join("graph.sock"))
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .env_remove("PIPEWIRE_REMOTE")
+        .env_remove("PIPEWIRE_RUNTIME_DIR")
         .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
         .env_remove("SWAYSOCK")
         .env_remove("NIRI_SOCKET")
@@ -233,26 +312,108 @@ fn the_headset_coming_on_moves_the_output() {
     assert!(status.contains("Coupler"), "{status}");
 }
 
+#[derive(Debug, Clone)]
+struct RecordedCard {
+    app_name: String,
+    icon: String,
+    summary: String,
+    actions: Vec<String>,
+    urgency: Option<u8>,
+    category: Option<String>,
+}
+
+struct MockNotifications {
+    cards: Arc<Mutex<Vec<RecordedCard>>>,
+    conn: Arc<Mutex<Option<zbus::Connection>>>,
+}
+
+#[interface(name = "org.freedesktop.Notifications")]
+impl MockNotifications {
+    #[allow(clippy::too_many_arguments)]
+    async fn notify(
+        &self,
+        app_name: String,
+        _replaces_id: u32,
+        app_icon: String,
+        summary: String,
+        _body: String,
+        actions: Vec<String>,
+        hints: HashMap<String, OwnedVariant>,
+        _expire_timeout: i32,
+    ) -> u32 {
+        let urgency = hints
+            .get("urgency")
+            .and_then(|v| v.downcast_ref::<u8>().ok());
+        let category = hints
+            .get("category")
+            .and_then(|v| v.downcast_ref::<&str>().ok().map(String::from));
+        self.cards.lock().unwrap().push(RecordedCard {
+            app_name,
+            icon: app_icon,
+            summary,
+            actions,
+            urgency,
+            category,
+        });
+        let conn = self.conn.lock().unwrap().clone();
+        if let Some(conn) = conn {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                let none: Option<&str> = None;
+                let _ = zbus::block_on(conn.emit_signal(
+                    none,
+                    "/org/freedesktop/Notifications",
+                    "org.freedesktop.Notifications",
+                    "ActionInvoked",
+                    &(7u32, "undo"),
+                ));
+            });
+        }
+        7
+    }
+}
+
 #[test]
 fn a_route_change_is_a_card_that_undoes_it() {
-    let d = Desk::build("card", "", &[], CONFIG, &|dir| {
-        // The card's Back to Desk is taken a moment after it shows.
-        script(
-            &dir.join("bin/notify-send"),
-            &format!(
-                "echo \"$*\" >> '{}'\necho 7\nsleep 0.5\necho undo\nexec sleep 30",
-                dir.join("cards.log").display()
-            ),
-        );
+    let cards: Arc<Mutex<Vec<RecordedCard>>> = Arc::default();
+    let mock_conn: Arc<Mutex<Option<zbus::Connection>>> = Arc::default();
+    let bus_holder: Arc<Mutex<Option<PrivateBus>>> = Arc::default();
+    let cards_cb = Arc::clone(&cards);
+    let mock_conn_cb = Arc::clone(&mock_conn);
+    let bus_holder_cb = Arc::clone(&bus_holder);
+    let d = Desk::build("card", "", &[], CONFIG, &move |dir| {
+        let bus = start_bus(dir);
+        let addr = bus.address.clone();
+        let mock = MockNotifications {
+            cards: Arc::clone(&cards_cb),
+            conn: Arc::clone(&mock_conn_cb),
+        };
+        let conn = zbus::block_on(
+            zbus::connection::Builder::address(addr.as_str())
+                .name("org.freedesktop.Notifications")
+                .serve_at("/org/freedesktop/Notifications", mock)
+                .build(),
+        )
+        .unwrap();
+        *mock_conn_cb.lock().unwrap() = Some(conn);
+        *bus_holder_cb.lock().unwrap() = Some(bus);
+        std::fs::write(dir.join("dbus.addr"), addr).unwrap();
     });
     d.wait_for(|| d.wpctl().contains("set-default 85"));
     d.wait_for(|| d.run(&["why"]).contains("you put it back"));
     d.wait_for(|| d.wpctl().ends_with("set-default 83\n"));
-    let cards = std::fs::read_to_string(d.dir.join("cards.log")).unwrap();
-    assert!(
-        cards.contains("--action=undo=Back to Desk") && cards.contains("Sound on Arctis"),
-        "{cards}"
-    );
+    let seen = cards.lock().unwrap();
+    assert!(!seen.is_empty(), "expected at least one Notify call");
+    let first = &seen[0];
+    assert_eq!(first.app_name, "Points");
+    assert_eq!(first.icon, "audio-speakers");
+    assert_eq!(first.summary, "Sound on Arctis");
+    assert_eq!(first.actions, vec!["undo", "Back to Desk"]);
+    assert_eq!(first.urgency, Some(0));
+    assert_eq!(first.category.as_deref(), Some("device"));
+    drop(seen);
+    drop(mock_conn);
+    drop(bus_holder);
 }
 
 #[test]
@@ -377,16 +538,36 @@ timetable = false
   "metadata": [{{"subject": 0, "key": "default.audio.sink", "value": {{"name": "{yeti}"}}}},
                {{"subject": 0, "key": "default.configured.audio.sink", "value": {{"name": "{yeti}"}}}}]}}]"#
         );
-        std::fs::write(dir.join("moved.json"), moved).unwrap();
-        script(
-            &dir.join("bin/pw-dump"),
-            &format!(
-                "cat '{}'\nuntil grep -q 'set-default 72' '{log}' 2>/dev/null; do sleep 0.1; done\ncat '{}'\nexec sleep 30",
-                fixture.display(),
-                dir.join("moved.json").display(),
-                log = dir.join("wpctl.log").display()
-            ),
-        );
+        let sock_path = dir.join("graph.sock");
+        let log_path = dir.join("wpctl.log");
+        let initial = std::fs::read(&fixture).unwrap();
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut s, _)) = listener.accept() else {
+                return;
+            };
+            if s.write_all(&initial).is_err() || s.flush().is_err() {
+                return;
+            }
+            let end = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < end {
+                if std::fs::read_to_string(&log_path)
+                    .unwrap_or_default()
+                    .contains("set-default 72")
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let _ = s.write_all(moved.as_bytes());
+            let _ = s.flush();
+            let mut buf = [0u8; 16];
+            while let Ok(n) = s.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+            }
+        });
         let sock = dir.join("peers/logbook.sock");
         let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
         let rx = rx.lock().unwrap().take().unwrap();
@@ -515,21 +696,31 @@ fn muted_lists_wireplumber_stored_mutes() {
 
 #[test]
 fn probe_plays_non_silent_outputs_and_refuses_silent() {
-    let d = Desk::build("probe", "", &[], CONFIG, &|dir| {
-        script(
-            &dir.join("bin/pw-play"),
-            &format!("echo \"$*\" >> '{}'", dir.join("probe.log").display()),
-        );
-    });
-    let out = d.run(&["probe"]);
-    let log = std::fs::read_to_string(d.dir.join("probe.log")).unwrap_or_default();
+    let d = Desk::build("probe", "", &[], CONFIG, &|_| {});
+    let probe_log = d.dir.join("probe.log");
+    let out = cmd(&d.dir)
+        .env("POINTS_PROBE_LOG", &probe_log)
+        .args(["probe"])
+        .output()
+        .unwrap();
     assert!(
-        log.contains("--target alsa_output.usb-Focusrite_Scarlett_Solo"),
-        "stdout:\n{out}\nlog:\n{log}"
+        out.status.success(),
+        "points probe: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let log = std::fs::read_to_string(&probe_log).unwrap_or_default();
+    assert!(
+        log.contains("alsa_output.usb-Focusrite_Scarlett_Solo"),
+        "stdout:\n{stdout}\nlog:\n{log}"
     );
     assert!(!log.contains("agents_mute"), "{log}");
     assert!(!log.contains("SteelSeries"), "{log}");
-    let err = cmd(&d.dir).args(["probe", "agents"]).output().unwrap();
+    let err = cmd(&d.dir)
+        .env("POINTS_PROBE_LOG", &probe_log)
+        .args(["probe", "agents"])
+        .output()
+        .unwrap();
     assert!(!err.status.success());
     assert!(
         String::from_utf8_lossy(&err.stderr).contains("is silent"),
@@ -693,26 +884,10 @@ fn sway_workspace_mute_reacts_to_events() {
     }
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../points-core/fixtures/pw-dump.json");
-    let extra = dir.join("batch.json");
-    std::fs::write(&extra, &batch).unwrap();
-    script(
-        &bin.join("pw-dump"),
-        &format!(
-            "cat '{}'\nsleep 0.3\ncat '{}'\nexec sleep 30",
-            fixture.display(),
-            extra.display()
-        ),
-    );
+    serve_graph_socket(&dir.join("graph.sock"), &fixture, &batch);
     script(
         &bin.join("wpctl"),
         &format!("echo \"$*\" >> '{}'", dir.join("wpctl.log").display()),
-    );
-    script(
-        &bin.join("notify-send"),
-        &format!(
-            "echo \"$*\" >> '{}'\necho 7\nexec sleep 30",
-            dir.join("cards.log").display()
-        ),
     );
     script(
         &bin.join("pw-metadata"),

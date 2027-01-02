@@ -4,6 +4,7 @@ mod cli;
 mod daemon;
 mod hardware;
 mod hypr;
+mod notify;
 mod peers;
 mod presence;
 mod pw;

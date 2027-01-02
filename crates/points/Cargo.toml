@@ -20,6 +20,10 @@ serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 libc.workspace = true
+pipewire = "0.10"
+zbus = { version = "6", default-features = false, features = ["default-rt"] }
+futures-core = "0.3"
 
 [dev-dependencies]
 serde_json.workspace = true
+zbus = { version = "6", default-features = false, features = ["default-rt", "service"] }
