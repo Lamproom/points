@@ -27,11 +27,11 @@ never touches the unit.
 Each source has its own thread; every change runs `react` under the one
 lock.
 
-- **PipeWire**: a `pw-dump --monitor --no-colors` child. The first batch is
-  the whole graph, later ones are the changed objects in full, removals as
-  `{"id": N, "info": null}` and metadata as only the keys that changed
-  (`graph.rs` folds them). It is restarted 2 seconds after it ends, and the
-  graph starts over, with everything Points kept by node id.
+- **PipeWire**: native `libpipewire` registry and object subscriptions
+  (`pw.rs`). Nodes, devices (including `Route` volume/mute/availability),
+  clients, links and the `default` metadata global are tracked directly on
+  PipeWire's own event loop without spawning `pw-dump` or polling. On
+  disconnect, the graph starts over and Points reconnects after 2 seconds.
 - **The compositor**: Hyprland's event socket, sway's `window` and
   `workspace` events or niri's event stream (`hypr.rs`). An event that can
   change which workspace a window is on, settled for 50 ms, rereads the
@@ -126,15 +126,16 @@ with the headset on moves to it, and starting on the base station with the
 headset off moves away.
 
 **Cards.** A move Points makes on its own (these rules, a meeting) is also
-a notification: `notify-send --app-name=Points --urgency=low --print-id`
-with the hint `category: device`, the title "Sound on Arctis" (or "Mic
-on") and the reason, and an action "Back to Desk" naming the default it
-left. Telegraph keeps it in its drawer after the popup goes; the action
-makes that device the default again ("you put it back"). One card at a
-time: the next replaces it (`--replace-id`) and the `notify-send` waiting
-on the old one is stopped, since its undo would be stale. `[cards] route =
-false` turns them off; `program` is any sender with the same flags. A dry
-run sends none.
+a notification sent natively over D-Bus (`org.freedesktop.Notifications` via
+`zbus` in `notify.rs`) with `app_name = "Points"`, urgency low (`0`), hint
+`category = "device"`, the title "Sound on Arctis" (or "Mic on") and the
+reason, and an action `"undo"` labeled "Back to Desk" naming the default it
+left. Telegraph keeps it in its drawer after the popup goes; the
+`ActionInvoked` signal makes that device the default again ("you put it
+back"). One card at a time: the next replaces it (`replaces_id`) and clears
+the previous undo target. `[cards] route = false` turns them off; setting
+`program` to anything other than empty or `"notify-send"` runs a custom
+sender with `notify-send` flags. A dry run sends none.
 
 A move is `wpctl set-default <id>`, which also makes it WirePlumber's
 configured default. The daemon does not repeat the same move within 5
@@ -262,8 +263,8 @@ mixer as "Starts muted", and `points muted` prints them.
 
 `points unmute APP` and the drawer's Unmute clear one. WirePlumber keeps
 its state in memory and saves it over the file, so editing the file would
-not stick: Points plays a silent stream (`pw-cat` from `/dev/zero`, or a
-recording for an input entry) under the same key and value, waits for
+not stick: Points opens a silent native `libpipewire` stream (playback or
+capture for an input entry) under the same key and value, waits for
 WirePlumber to restore the mute on it, unmutes it with `wpctl`, gives
 WirePlumber a moment to save, and stops it, within 6 seconds. The app's
 streams playing now are unmuted too, and it leaves the ledger.
@@ -313,12 +314,13 @@ repeat itself; a mute likewise, so two quick toggles are on and off again.
 ## Probe
 
 `points probe` finds a device by ear: it plays a short tone (0.6 s, a
-quarter of full scale, 20 ms fades, a rising pitch per device) with
-`pw-play --target <node.name>` on each output in turn, skipping silent
-ones and ones known off or asleep, and asks after each whether you heard
-it; `y` names the device. `points probe NAME` plays it on that one only
-(never on a silent one). Without a terminal it plays each and prints them.
-It runs in the CLI from a snapshot, so the daemon only lists the outputs.
+quarter of full scale, 20 ms fades, a rising pitch per device) over a
+native `libpipewire` stream targeted at `<node.name>` on each output in
+turn, skipping silent ones and ones known off or asleep, and asks after
+each whether you heard it; `y` names the device. `points probe NAME` plays
+it on that one only (never on a silent one). Without a terminal it plays
+each and prints them. It runs in the CLI from a snapshot, so the daemon
+only lists the outputs.
 
 ## Socket protocol
 
@@ -367,8 +369,10 @@ none), for a bar that marks them.
 ## Doctor
 
 `points doctor` checks the config, the daemon and its build, PipeWire, where
-the headset is heard from (when a device needs it) and the programs Points
-runs. It exits 1 when a check fails; a warning does not.
+the headset is heard from (when a device needs it), D-Bus
+`org.freedesktop.Notifications` (when native route cards are enabled) and
+the programs Points still runs (`wpctl`, `pw-metadata`, and any custom
+`[cards] program`). It exits 1 when a check fails; a warning does not.
 
 ## Files
 

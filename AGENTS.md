@@ -15,10 +15,12 @@ for whatever you change.
   processes, no UI. A new rule about when sound moves belongs in
   `route.rs` with a test.
 - `points`: the daemon (`daemon.rs`: threads and the socket around the
-  rules), `pw.rs` (the `pw-dump` child and `wpctl`), `hypr.rs` (Hyprland's, sway's
-  and niri's events), `presence.rs` (Coupler's socket and the fallback
-  probe), `peers.rs` (Logbook and Timetable), the CLI and the
-  waybar module (one binary, `points`).
+  rules), `pw.rs` (native `libpipewire` graph monitor, silent stream and
+  probe tone, plus `wpctl`/`pw-metadata`), `notify.rs` (native D-Bus
+  `org.freedesktop.Notifications` route cards via `zbus`), `hypr.rs`
+  (Hyprland's, sway's and niri's events), `presence.rs` (Coupler's socket
+  and the fallback probe), `peers.rs` (Logbook and Timetable), the CLI and
+  the waybar module (one binary, `points`).
 - `points-board`: the GTK4 layer-shell drawer (`drawer.rs`) and the volume
   pop-up (`osd.rs`). The drawer window, its placement next to the bar and
   the click outside are `bar_anchor::drawer`'s.
@@ -29,9 +31,11 @@ Run cargo under `lowprio` on this desktop, one build at a time:
 `lowprio cargo build --workspace --locked`,
 `lowprio cargo test --workspace --locked` and
 `lowprio cargo clippy --workspace --all-targets -- -D warnings`.
-`crates/points/tests/daemon.rs` runs the real daemon and CLI against shell
-stand-ins for `pw-dump` and `wpctl` and a fake Coupler socket, so the tests
-never touch the desktop's audio. The pre-push hook runs all of them plus
+`crates/points/tests/daemon.rs` runs the real daemon and CLI against a
+test graph socket (`POINTS_GRAPH_SOCKET`), shell stand-ins for `wpctl` and
+`pw-metadata`, a private `dbus-daemon` for route cards, a `POINTS_PROBE_LOG`
+hook for `probe`, and a fake Coupler socket, so the tests never touch the
+desktop's audio or session bus. The pre-push hook runs all of them plus
 `cargo deny check` (`deny.toml`); there is no CI. A release is a
 `build: X.Y.Z` commit (the workspace version and the lock) with notes in
 `docs/releases/X.Y.Z.md`, written for users, then `lamproom-release`

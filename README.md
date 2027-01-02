@@ -150,8 +150,8 @@ a tarball from the [releases](https://github.com/Lamproom/points/releases)
 example configs) or build from source:
 
 ```sh
-# Arch: the drawer's libraries
-sudo pacman -S --needed gtk4 gtk4-layer-shell
+# Arch: the drawer's and native PipeWire client libraries
+sudo pacman -S --needed gtk4 gtk4-layer-shell pipewire
 
 git clone https://github.com/Lamproom/points
 cd points
