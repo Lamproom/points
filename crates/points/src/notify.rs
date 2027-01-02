@@ -3,21 +3,9 @@
 //! `[cards] program` (anything other than empty or `"notify-send"`) still
 //! runs that command with `notify-send` flags.
 
-use futures_core::Stream;
-use std::collections::HashMap;
+use bar_anchor::notify::{self, Notification, Urgency};
 use std::io::{BufRead, BufReader};
-use std::num::NonZeroUsize;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
-use zbus::{Connection, MatchRule, MessageStream, Variant};
-
-const NOTIF_BUS: &str = "org.freedesktop.Notifications";
-const NOTIF_PATH: &str = "/org/freedesktop/Notifications";
-const NOTIF_IFACE: &str = "org.freedesktop.Notifications";
-const DBUS_NAME: &str = "org.freedesktop.DBus";
-const DBUS_PATH: &str = "/org/freedesktop/DBus";
 
 /// A route change to tell as a notification.
 pub struct Card {
@@ -34,69 +22,12 @@ pub fn use_native(program: &str) -> bool {
     program.is_empty() || program == "notify-send"
 }
 
-/// Escapes body text for `org.freedesktop.Notifications` markup support.
-pub fn escape_markup(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
 #[derive(Default)]
 struct ShownCard {
+    last_sender: String,
     last_id: u32,
     undo: Option<(bool, String)>,
     child_pid: Option<u32>,
-}
-
-fn spawn_action_listener(
-    conn: Connection,
-    alive: Arc<AtomicBool>,
-    notify_lock: Arc<Mutex<()>>,
-    shown: Arc<Mutex<ShownCard>>,
-    on_undo: Arc<dyn Fn(bool, String) + Send + Sync + 'static>,
-) -> Result<(), zbus::Error> {
-    let rule = MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .interface(NOTIF_IFACE)
-        .member("ActionInvoked")
-        .path(NOTIF_PATH)
-        .build()?;
-    let mut stream = zbus::block_on(MessageStream::for_match_rule(
-        rule,
-        &conn,
-        NonZeroUsize::new(64),
-    ))?;
-    alive.store(true, Ordering::Release);
-    std::thread::Builder::new()
-        .name("points-card-actions".into())
-        .spawn(move || {
-            loop {
-                let next = zbus::block_on(std::future::poll_fn(|cx| {
-                    Pin::new(&mut stream).poll_next(cx)
-                }));
-                match next {
-                    Some(Ok(msg)) => {
-                        if let Ok((id, key)) = msg.body().deserialize::<(u32, String)>()
-                            && key == "undo"
-                        {
-                            let undo = {
-                                let _guard = notify_lock.lock().unwrap_or_else(|e| e.into_inner());
-                                let mut s = shown.lock().unwrap_or_else(|e| e.into_inner());
-                                if s.last_id == id { s.undo.take() } else { None }
-                            };
-                            if let Some((output, name)) = undo {
-                                on_undo(output, name);
-                            }
-                        }
-                    }
-                    Some(Err(_)) => continue,
-                    None => break,
-                }
-            }
-            alive.store(false, Ordering::Release);
-        })
-        .ok();
-    Ok(())
 }
 
 /// Sends route cards off the lock. One card at a time: each replaces the last,
@@ -108,7 +39,7 @@ pub fn run_card_thread(
     let on_undo: Arc<dyn Fn(bool, String) + Send + Sync + 'static> = Arc::new(on_undo);
     let shown: Arc<Mutex<ShownCard>> = Arc::default();
     let notify_lock: Arc<Mutex<()>> = Arc::default();
-    let mut dbus: Option<(Connection, Arc<AtomicBool>)> = None;
+    let mut listening = false;
 
     for c in rx {
         let old_pid = shown.lock().unwrap_or_else(|e| e.into_inner()).child_pid;
@@ -119,9 +50,35 @@ pub fn run_card_thread(
             }
         }
         if use_native(&c.program) {
-            if let Err(e) = send_native(&mut dbus, &notify_lock, &shown, &on_undo, &c) {
+            if !listening {
+                let lock = Arc::clone(&notify_lock);
+                let shown_c = Arc::clone(&shown);
+                let undo_c = Arc::clone(&on_undo);
+                if notify::watch_actions(None, move |sender, id, key| {
+                    if key != "undo" {
+                        return;
+                    }
+                    let undo = {
+                        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut s = shown_c.lock().unwrap_or_else(|e| e.into_inner());
+                        let sender_matches = s.last_sender.is_empty() || s.last_sender == sender;
+                        if sender_matches && s.last_id == id {
+                            s.undo.take()
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((output, name)) = undo {
+                        undo_c(output, name);
+                    }
+                })
+                .is_ok()
+                {
+                    listening = true;
+                }
+            }
+            if let Err(e) = send_native(&notify_lock, &shown, &c) {
                 eprintln!("points: cannot send a card: {e}");
-                dbus = None;
             }
         } else {
             send_custom(&c, &shown, &on_undo);
@@ -130,36 +87,10 @@ pub fn run_card_thread(
 }
 
 fn send_native(
-    dbus: &mut Option<(Connection, Arc<AtomicBool>)>,
     notify_lock: &Arc<Mutex<()>>,
     shown: &Arc<Mutex<ShownCard>>,
-    on_undo: &Arc<dyn Fn(bool, String) + Send + Sync + 'static>,
     c: &Card,
 ) -> Result<(), String> {
-    let need_conn = dbus
-        .as_ref()
-        .is_none_or(|(_, alive)| !alive.load(Ordering::Acquire));
-    if need_conn {
-        let conn = zbus::block_on(
-            zbus::connection::Builder::session()
-                .method_timeout(Duration::from_secs(5))
-                .build(),
-        )
-        .map_err(|e| e.to_string())?;
-        let alive = Arc::new(AtomicBool::new(false));
-        spawn_action_listener(
-            conn.clone(),
-            Arc::clone(&alive),
-            Arc::clone(notify_lock),
-            Arc::clone(shown),
-            Arc::clone(on_undo),
-        )
-        .map_err(|e| e.to_string())?;
-        *dbus = Some((conn, alive));
-    }
-    let Some((conn, _)) = dbus.as_ref() else {
-        return Err("no D-Bus connection".into());
-    };
     let icon = if c.output {
         "audio-speakers"
     } else {
@@ -170,44 +101,28 @@ fn send_native(
         if c.output { "Sound on" } else { "Mic on" },
         c.label
     );
-    let body = escape_markup(&c.why);
     let back_label = c
         .back
         .as_ref()
         .map(|(_, back_label)| format!("Back to {back_label}"));
-    let actions: Vec<&str> = match &back_label {
-        Some(lbl) => vec!["undo", lbl.as_str()],
-        None => Vec::new(),
-    };
-    let mut hints: HashMap<&str, Variant<'_>> = HashMap::new();
-    hints.insert("urgency", Variant::U8(0));
-    hints.insert("category", Variant::from("device"));
 
     // Hold notify_lock across Notify + updating shown so an instant
     // ActionInvoked signal never observes a stale last_id.
     let _guard = notify_lock.lock().unwrap_or_else(|e| e.into_inner());
     let replaces_id = shown.lock().unwrap_or_else(|e| e.into_inner()).last_id;
-    let reply = zbus::block_on(conn.call_method(
-        Some(NOTIF_BUS),
-        NOTIF_PATH,
-        Some(NOTIF_IFACE),
-        "Notify",
-        &(
-            "Points",
-            replaces_id,
-            icon,
-            title.as_str(),
-            body.as_str(),
-            actions,
-            hints,
-            -1i32,
-        ),
-    ))
-    .map_err(|e| e.to_string())?;
-    let id = reply.body().deserialize::<u32>().unwrap_or(0);
+    let mut notif = Notification::new("Points", &title, &c.why)
+        .replaces(replaces_id)
+        .icon(icon)
+        .urgency(Urgency::Low)
+        .category("device");
+    if let Some(lbl) = back_label.as_deref() {
+        notif = notif.action("undo", lbl);
+    }
+    let sent = notify::send(&notif)?;
     let mut s = shown.lock().unwrap_or_else(|e| e.into_inner());
-    if id != 0 {
-        s.last_id = id;
+    if sent.id != 0 {
+        s.last_id = sent.id;
+        s.last_sender = sent.sender;
     }
     s.undo = c.back.as_ref().map(|(name, _)| (c.output, name.clone()));
     s.child_pid = None;
@@ -287,49 +202,14 @@ fn send_custom(
 /// Checks whether `org.freedesktop.Notifications` is owned or activatable on
 /// the session bus (used by `points doctor`).
 pub fn check_dbus_notifications() -> (bool, String) {
-    let conn = match zbus::block_on(
-        zbus::connection::Builder::session()
-            .method_timeout(Duration::from_secs(2))
-            .build(),
-    ) {
-        Ok(c) => c,
-        Err(_) => {
-            return (
-                false,
-                "no org.freedesktop.Notifications owner answered; route cards will not show".into(),
-            );
-        }
-    };
-    let owned = zbus::block_on(conn.call_method(
-        Some(DBUS_NAME),
-        DBUS_PATH,
-        Some(DBUS_NAME),
-        "GetNameOwner",
-        &(NOTIF_BUS,),
-    ));
-    if owned.is_ok() {
-        return (true, "D-Bus org.freedesktop.Notifications".into());
+    if notify::is_available() {
+        (true, "D-Bus org.freedesktop.Notifications".into())
+    } else {
+        (
+            false,
+            "no org.freedesktop.Notifications owner answered; route cards will not show".into(),
+        )
     }
-    let activatable = zbus::block_on(conn.call_method(
-        Some(DBUS_NAME),
-        DBUS_PATH,
-        Some(DBUS_NAME),
-        "ListActivatableNames",
-        &(),
-    ))
-    .ok()
-    .and_then(|reply| reply.body().deserialize::<Vec<String>>().ok())
-    .is_some_and(|names| names.iter().any(|n| n == NOTIF_BUS));
-    if activatable {
-        return (
-            true,
-            "D-Bus org.freedesktop.Notifications (activatable)".into(),
-        );
-    }
-    (
-        false,
-        "no org.freedesktop.Notifications owner answered; route cards will not show".into(),
-    )
 }
 
 #[cfg(test)]
@@ -341,6 +221,9 @@ mod tests {
         assert!(use_native(""));
         assert!(use_native("notify-send"));
         assert!(!use_native("/usr/local/bin/custom-notify"));
-        assert_eq!(escape_markup("A & B <C> D"), "A &amp; B &lt;C&gt; D");
+        assert_eq!(
+            notify::escape_markup("A & B <C> D"),
+            "A &amp; B &lt;C&gt; D"
+        );
     }
 }

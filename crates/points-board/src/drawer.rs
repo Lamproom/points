@@ -354,7 +354,8 @@ impl Board {
             .set_accessible_role(gtk::AccessibleRole::Alert);
 
         let items: Vec<(View, &str)> = View::ALL.iter().map(|v| (*v, v.label())).collect();
-        let tabs = Tabs::new(&items, false);
+        let tabs = Tabs::new(&items, true);
+        tabs.set_compact(true);
         tabs.select(View::Mixer);
 
         let page = || {
@@ -645,16 +646,22 @@ impl Board {
             gdk::Key::h | gdk::Key::Left if self.view.get() == View::Mixer => self.nudge(-step),
             gdk::Key::l | gdk::Key::Right if self.view.get() == View::Mixer => self.nudge(step),
             gdk::Key::m if self.view.get() == View::Mixer => self.toggle_mute(),
-            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::d
+            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter | gdk::Key::d
                 if self.view.get() == View::Mixer =>
             {
+                if press.is_enter() && press.yields_enter(self.drawer.window()) {
+                    return glib::Propagation::Proceed;
+                }
                 if let Some(chip) = self.selected_row().and_then(|r| r.device.clone()) {
                     chip.popup();
                 }
             }
-            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::space
+            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter | gdk::Key::space
                 if self.view.get() == View::Devices =>
             {
+                if press.is_enter() && press.yields_enter(self.drawer.window()) {
+                    return glib::Propagation::Proceed;
+                }
                 self.pick_selected()
             }
             _ => return glib::Propagation::Proceed,
@@ -1531,6 +1538,66 @@ mod tests {
                         "font-size {val} is below 0.81em floor: {line}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an isolated display (xvfb-run / broadway)"]
+    fn drawer_audit_fits_width_and_font_floor() {
+        if gtk::init().is_err() {
+            return;
+        }
+        let app = gtk::Application::new(None::<&str>, gtk::gio::ApplicationFlags::NON_UNIQUE);
+        let _ = app.register(None::<&gtk::gio::Cancellable>);
+        let ctx = glib::MainContext::default();
+        let pump = |ms: u64| {
+            let done = std::rc::Rc::new(std::cell::Cell::new(false));
+            let d = done.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(ms), move || d.set(true));
+            while !done.get() {
+                ctx.iteration(true);
+            }
+        };
+        let Some(display) = gdk::Display::default() else {
+            return;
+        };
+        for (scale_name, scale, is_large) in [
+            ("default", bar_anchor::config::Scale::Default, false),
+            ("large", bar_anchor::config::Scale::Large, true),
+        ] {
+            let bcfg = bar_anchor::config::Config {
+                scale,
+                ..bar_anchor::config::Config::default()
+            };
+            let prov = gtk::CssProvider::new();
+            if is_large {
+                prov.load_from_string(&bar_anchor::look::base_css_for(&bcfg));
+                gtk::style_context_add_provider_for_display(
+                    &display,
+                    &prov,
+                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 5,
+                );
+            }
+            let (tx, _rx) = async_channel::unbounded();
+            let b = Board::new(&app, tx, false);
+            if is_large {
+                b.drawer.window().add_css_class("scale-large");
+            }
+            b.drawer.window().present();
+            let base_w = b.cfg.borrow().drawer.width;
+            let cap = bcfg.effective_width(base_w).round() as i32;
+            let floor = bar_anchor::kit::DEFAULT_FONT_FLOOR_PX * scale.factor();
+            for view in View::ALL {
+                b.apply_view(view);
+                pump(40);
+                let ctx_name = format!("{scale_name}/{view:?}");
+                bar_anchor::kit::assert_width_fit(&b.panel, cap, &ctx_name);
+                bar_anchor::kit::assert_font_floor(&b.panel, floor, &ctx_name);
+            }
+            b.drawer.window().destroy();
+            if is_large {
+                gtk::style_context_remove_provider_for_display(&display, &prov);
             }
         }
     }

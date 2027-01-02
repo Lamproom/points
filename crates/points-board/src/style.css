@@ -126,7 +126,7 @@ popover.devices-menu button.menu-item.active { color: @ba_accent; font-weight: b
 .card.stored .row-icon { color: @ba_dim; }
 
 /* ---- drawer header expand trigger ---- */
-button.open-mode-btn { padding: 1px 7px; font-size: 0.90em; }
+button.open-mode-btn { padding: 0.14em 0.55em 0.10em 0.55em; font-size: 0.90em; }
 
 /* ---- Tier 5 Mixer & Patchbay window ---- */
 window.points.studio-window { background: @ba_menu; color: @ba_fg; }
