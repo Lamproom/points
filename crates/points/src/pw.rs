@@ -137,6 +137,96 @@ fn node_from_props(id: u32, props: &pw::spa::utils::dict::DictRef, state: String
     })
 }
 
+fn apply_node_info(
+    graph: &mut Graph,
+    id: u32,
+    change_mask: u64,
+    state: String,
+    props: Option<&pw::spa::utils::dict::DictRef>,
+) -> bool {
+    let props_changed = (change_mask & pw::sys::PW_NODE_CHANGE_MASK_PROPS as u64) != 0;
+    let state_changed = (change_mask & pw::sys::PW_NODE_CHANGE_MASK_STATE as u64) != 0;
+    if props_changed {
+        let Some(p) = props else {
+            return false;
+        };
+        let next_state = if state_changed {
+            state
+        } else {
+            graph
+                .nodes
+                .get(&id)
+                .map(|n| n.state.clone())
+                .unwrap_or(state)
+        };
+        match node_from_props(id, p, next_state) {
+            Some(node) => graph.upsert_node(id, node),
+            None => graph.remove_node(id),
+        }
+    } else if state_changed {
+        if let Some(n) = graph.nodes.get_mut(&id) {
+            if n.state == state {
+                false
+            } else {
+                n.state = state;
+                true
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeviceInfoUpdate {
+    Ignore,
+    Removed { changed: bool },
+    Active { params_changed: bool },
+}
+
+fn apply_device_info(
+    graph: &mut Graph,
+    pending_routes: &mut HashMap<u32, Vec<Route>>,
+    id: u32,
+    change_mask: u64,
+    props: Option<&pw::spa::utils::dict::DictRef>,
+) -> DeviceInfoUpdate {
+    let props_changed = (change_mask & pw::sys::PW_DEVICE_CHANGE_MASK_PROPS as u64) != 0;
+    let params_changed = (change_mask & pw::sys::PW_DEVICE_CHANGE_MASK_PARAMS as u64) != 0;
+    if props_changed {
+        if let Some(p) = props
+            && p.get("media.class") != Some("Audio/Device")
+        {
+            pending_routes.remove(&id);
+            let changed = graph.remove_device(id);
+            return DeviceInfoUpdate::Removed { changed };
+        }
+        graph.upsert_device(id, None);
+        DeviceInfoUpdate::Active { params_changed }
+    } else if !graph.devices.contains_key(&id) {
+        DeviceInfoUpdate::Ignore
+    } else {
+        DeviceInfoUpdate::Active { params_changed }
+    }
+}
+
+fn apply_client_info(
+    graph: &mut Graph,
+    id: u32,
+    change_mask: u64,
+    props: Option<&pw::spa::utils::dict::DictRef>,
+) -> bool {
+    if (change_mask & pw::sys::PW_CLIENT_CHANGE_MASK_PROPS as u64) == 0 {
+        return false;
+    }
+    let Some(p) = props else {
+        return false;
+    };
+    graph.upsert_client(id, dict_pid(p))
+}
+
 fn parse_level_from_object(obj: &Object) -> (Option<Vec<f64>>, Option<bool>) {
     let mut channels = None;
     let mut mute = None;
@@ -405,25 +495,13 @@ fn monitor_native(on_graph: impl FnMut(Graph) + 'static) -> Result<String, pw::E
                                 let Some(live) = live_info.upgrade() else {
                                     return;
                                 };
-                                let state = node_state_str(info);
-                                let changed = {
-                                    let mut l = live.borrow_mut();
-                                    if let Some(p) = info.props() {
-                                        match node_from_props(id, p, state) {
-                                            Some(node) => l.graph.upsert_node(id, node),
-                                            None => l.graph.remove_node(id),
-                                        }
-                                    } else if let Some(n) = l.graph.nodes.get_mut(&id) {
-                                        if n.state == state {
-                                            false
-                                        } else {
-                                            n.state = state;
-                                            true
-                                        }
-                                    } else {
-                                        false
-                                    }
-                                };
+                                let changed = apply_node_info(
+                                    &mut live.borrow_mut().graph,
+                                    id,
+                                    info.as_raw().change_mask,
+                                    node_state_str(info),
+                                    info.props(),
+                                );
                                 if changed {
                                     pub_info();
                                 }
@@ -466,6 +544,7 @@ fn monitor_native(on_graph: impl FnMut(Graph) + 'static) -> Result<String, pw::E
                         };
                         let id = obj.id;
                         let live_info = Rc::downgrade(&live);
+                        let pub_info = Rc::clone(&publish);
                         let core_info = core_weak.upgrade().map(|c| c.downgrade());
                         let live_param = Rc::downgrade(&live);
                         let pub_param = Rc::clone(&publish);
@@ -475,41 +554,57 @@ fn monitor_native(on_graph: impl FnMut(Graph) + 'static) -> Result<String, pw::E
                                 let Some(live) = live_info.upgrade() else {
                                     return;
                                 };
-                                if let Some(p) = info.props()
-                                    && p.get("media.class") != Some("Audio/Device")
-                                {
+                                let update = {
                                     let mut l = live.borrow_mut();
-                                    l.pending_routes.remove(&id);
-                                    l.graph.remove_device(id);
-                                    return;
-                                }
-                                live.borrow_mut().graph.upsert_device(id, None);
-                                let params_changed = (info.as_raw().change_mask
-                                    & pw::sys::PW_DEVICE_CHANGE_MASK_PARAMS as u64)
-                                    != 0;
-                                if params_changed {
-                                    let has_readable_route = info.params().iter().any(|p| {
-                                        p.id() == ParamType::Route
-                                            && p.flags().contains(ParamInfoFlags::READ)
-                                    });
-                                    let has_dev = live.borrow().devices.contains_key(&id);
-                                    if has_dev {
-                                        live.borrow_mut().pending_routes.insert(id, Vec::new());
-                                        if has_readable_route {
-                                            let l = live.borrow();
-                                            if let Some((_, dev)) = l.devices.get(&id) {
-                                                dev.enum_params(
-                                                    0,
-                                                    Some(ParamType::Route),
-                                                    0,
-                                                    u32::MAX,
-                                                );
-                                            }
+                                    let Live {
+                                        graph,
+                                        pending_routes,
+                                        ..
+                                    } = &mut *l;
+                                    apply_device_info(
+                                        graph,
+                                        pending_routes,
+                                        id,
+                                        info.as_raw().change_mask,
+                                        info.props(),
+                                    )
+                                };
+                                match update {
+                                    DeviceInfoUpdate::Removed { changed } => {
+                                        if changed {
+                                            pub_info();
                                         }
-                                        if let Some(c) =
-                                            core_info.as_ref().and_then(|w| w.upgrade())
-                                        {
-                                            schedule_sync(&c, &live);
+                                    }
+                                    DeviceInfoUpdate::Ignore => {}
+                                    DeviceInfoUpdate::Active { params_changed } => {
+                                        if params_changed {
+                                            let has_readable_route =
+                                                info.params().iter().any(|p| {
+                                                    p.id() == ParamType::Route
+                                                        && p.flags().contains(ParamInfoFlags::READ)
+                                                });
+                                            let has_dev = live.borrow().devices.contains_key(&id);
+                                            if has_dev {
+                                                live.borrow_mut()
+                                                    .pending_routes
+                                                    .insert(id, Vec::new());
+                                                if has_readable_route {
+                                                    let l = live.borrow();
+                                                    if let Some((_, dev)) = l.devices.get(&id) {
+                                                        dev.enum_params(
+                                                            0,
+                                                            Some(ParamType::Route),
+                                                            0,
+                                                            u32::MAX,
+                                                        );
+                                                    }
+                                                }
+                                                if let Some(c) =
+                                                    core_info.as_ref().and_then(|w| w.upgrade())
+                                                {
+                                                    schedule_sync(&c, &live);
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -532,8 +627,10 @@ fn monitor_native(on_graph: impl FnMut(Graph) + 'static) -> Result<String, pw::E
                                     if let Some(pending) = l.pending_routes.get_mut(&id) {
                                         upsert_route_vec(pending, route);
                                         false
-                                    } else {
+                                    } else if l.graph.devices.contains_key(&id) {
                                         l.graph.upsert_device_route(id, route)
+                                    } else {
+                                        false
                                     }
                                 };
                                 if changed {
@@ -564,11 +661,12 @@ fn monitor_native(on_graph: impl FnMut(Graph) + 'static) -> Result<String, pw::E
                                 let Some(live) = live_info.upgrade() else {
                                     return;
                                 };
-                                let Some(p) = info.props() else {
-                                    return;
-                                };
-                                let changed =
-                                    live.borrow_mut().graph.upsert_client(id, dict_pid(p));
+                                let changed = apply_client_info(
+                                    &mut live.borrow_mut().graph,
+                                    id,
+                                    info.as_raw().change_mask,
+                                    info.props(),
+                                );
                                 if changed {
                                     pub_info();
                                 }
@@ -1412,5 +1510,183 @@ mod tests {
             .unwrap();
         let expected = (0.25 * i16::MAX as f64) as u16;
         assert!(peak.abs_diff(expected) < 64, "peak {peak} vs {expected}");
+    }
+
+    #[test]
+    fn apply_node_info_gates_props_on_change_mask() {
+        init_pw();
+        let mut graph = Graph::new();
+        let empty = pw::properties::PropertiesBox::new();
+
+        let mut sink_props = pw::properties::PropertiesBox::new();
+        sink_props.insert("media.class", "Audio/Sink");
+        sink_props.insert(
+            "node.name",
+            "alsa_output.usb-Focusrite_Scarlett_Solo_4th_Gen.HiFi__Line1__sink",
+        );
+        sink_props.insert("node.description", "Scarlett Solo 4th Gen");
+
+        assert!(apply_node_info(
+            &mut graph,
+            83,
+            pw::sys::PW_NODE_CHANGE_MASK_ALL as u64,
+            "idle".into(),
+            Some(sink_props.dict()),
+        ));
+        assert!(graph.set_node_level(83, Some(vec![0.125, 0.125]), Some(false)));
+
+        // State-only update carrying a non-null empty dict must keep the node.
+        assert!(apply_node_info(
+            &mut graph,
+            83,
+            pw::sys::PW_NODE_CHANGE_MASK_STATE as u64,
+            "running".into(),
+            Some(empty.dict()),
+        ));
+        let node = graph.nodes.get(&83).expect("node should remain in graph");
+        assert_eq!(node.class, Some(Class::Sink));
+        assert_eq!(
+            node.name,
+            "alsa_output.usb-Focusrite_Scarlett_Solo_4th_Gen.HiFi__Line1__sink"
+        );
+        assert_eq!(node.description, "Scarlett Solo 4th Gen");
+        assert_eq!(node.state, "running");
+        assert_eq!(
+            node.level.as_ref().map(|l| l.channels.clone()),
+            Some(vec![0.125, 0.125])
+        );
+
+        // Params-only update carrying an empty dict is a no-op.
+        assert!(!apply_node_info(
+            &mut graph,
+            83,
+            pw::sys::PW_NODE_CHANGE_MASK_PARAMS as u64,
+            "suspended".into(),
+            Some(empty.dict()),
+        ));
+        assert_eq!(graph.nodes.get(&83).unwrap().state, "running");
+
+        // Props-only update without STATE preserves the existing state.
+        sink_props.insert("node.description", "Desk");
+        assert!(apply_node_info(
+            &mut graph,
+            83,
+            pw::sys::PW_NODE_CHANGE_MASK_PROPS as u64,
+            "creating".into(),
+            Some(sink_props.dict()),
+        ));
+        let node = graph.nodes.get(&83).unwrap();
+        assert_eq!(node.description, "Desk");
+        assert_eq!(node.state, "running");
+
+        // Real PROPS update with non-tracked class (or empty dict) removes the node.
+        assert!(apply_node_info(
+            &mut graph,
+            83,
+            pw::sys::PW_NODE_CHANGE_MASK_PROPS as u64,
+            "suspended".into(),
+            Some(empty.dict()),
+        ));
+        assert!(!graph.nodes.contains_key(&83));
+    }
+
+    #[test]
+    fn apply_device_info_gates_props_on_change_mask() {
+        init_pw();
+        let mut graph = Graph::new();
+        let mut pending_routes = HashMap::new();
+        let empty = pw::properties::PropertiesBox::new();
+
+        let mut dev_props = pw::properties::PropertiesBox::new();
+        dev_props.insert("media.class", "Audio/Device");
+
+        assert_eq!(
+            apply_device_info(
+                &mut graph,
+                &mut pending_routes,
+                57,
+                pw::sys::PW_DEVICE_CHANGE_MASK_ALL as u64,
+                Some(dev_props.dict()),
+            ),
+            DeviceInfoUpdate::Active {
+                params_changed: true
+            }
+        );
+        let route = Route {
+            device: 2,
+            output: true,
+            level: points_core::graph::Level {
+                channels: vec![0.125, 0.125],
+                mute: false,
+            },
+            available: None,
+        };
+        assert!(graph.upsert_device_route(57, route.clone()));
+
+        // Params-only update carrying an empty dict must keep the device and routes.
+        assert_eq!(
+            apply_device_info(
+                &mut graph,
+                &mut pending_routes,
+                57,
+                pw::sys::PW_DEVICE_CHANGE_MASK_PARAMS as u64,
+                Some(empty.dict()),
+            ),
+            DeviceInfoUpdate::Active {
+                params_changed: true
+            }
+        );
+        assert_eq!(graph.devices.get(&57).unwrap().routes, vec![route]);
+
+        // Real PROPS update changing media.class removes the device and pending routes.
+        let mut video_props = pw::properties::PropertiesBox::new();
+        video_props.insert("media.class", "Video/Device");
+        pending_routes.insert(57, Vec::new());
+        assert_eq!(
+            apply_device_info(
+                &mut graph,
+                &mut pending_routes,
+                57,
+                pw::sys::PW_DEVICE_CHANGE_MASK_PROPS as u64,
+                Some(video_props.dict()),
+            ),
+            DeviceInfoUpdate::Removed { changed: true }
+        );
+        assert!(!graph.devices.contains_key(&57));
+        assert!(!pending_routes.contains_key(&57));
+
+        // Subsequent params-only update must not re-add the removed device.
+        assert_eq!(
+            apply_device_info(
+                &mut graph,
+                &mut pending_routes,
+                57,
+                pw::sys::PW_DEVICE_CHANGE_MASK_PARAMS as u64,
+                Some(empty.dict()),
+            ),
+            DeviceInfoUpdate::Ignore
+        );
+        assert!(!graph.devices.contains_key(&57));
+    }
+
+    #[test]
+    fn apply_client_info_gates_props_on_change_mask() {
+        init_pw();
+        let mut graph = Graph::new();
+        let empty = pw::properties::PropertiesBox::new();
+
+        let mut client_props = pw::properties::PropertiesBox::new();
+        client_props.insert("pipewire.sec.pid", "4242");
+
+        assert!(apply_client_info(
+            &mut graph,
+            65,
+            pw::sys::PW_CLIENT_CHANGE_MASK_PROPS as u64,
+            Some(client_props.dict()),
+        ));
+        assert_eq!(graph.clients.get(&65).and_then(|c| c.pid), Some(4242));
+
+        assert!(!apply_client_info(&mut graph, 65, 0, Some(empty.dict()),));
+        assert_eq!(graph.clients.get(&65).and_then(|c| c.pid), Some(4242));
     }
 }
